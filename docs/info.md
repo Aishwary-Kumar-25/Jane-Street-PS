@@ -1,20 +1,7 @@
-<!---
-
-This file is used to generate your project datasheet. Please fill in the information below and delete any unused
-sections.
-
-You can also include images in this folder and reference them in the markdown. Each image must be less than
-512 kb in size, and the combined size of all images must be less than 1 MB.
--->
-
 ## How it works
 
-Explain how your project works
+This project is a general-purpose, programmable protocol emulator ASIC built around a 16-bit micro-architecture inspired by the RP2040 PIO. It supports cycle-accurate pin control, side-set clock toggling, and bidirectional I/O for emulating protocols such as SPI, UART, and I2C in firmware.
 
 ## How to test
 
-Explain how to use your project
-
-## External hardware
-
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+Load a compiled microcode program into the instruction memory via the host SPI interface, configure the output shift register, and enable the engine. Verify the protocol waveforms on the `uio` pins using a logic analyzer or the included simulation testbenches.
