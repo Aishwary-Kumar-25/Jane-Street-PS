@@ -1,9 +1,9 @@
 # Tiny Tapeout project information
 project:
-  title:        ""      # Project title
-  author:       ""      # Your name
-  discord:      ""      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  ""      # One line description of what your project does
+  title:        "Protocol Emulator ASIC"      # Project title
+  author:       "Electronics club IITK"      # Your name
+  discord:      "ak._25"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
+  description:  "general-purpose protocol emulator ASIC."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     0       # Clock frequency in Hz (or 0 if not applicable)
 
