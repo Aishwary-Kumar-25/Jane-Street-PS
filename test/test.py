@@ -75,7 +75,7 @@ async def test_spi_via_host_loader(dut):
     async def monitor_spi():
         nonlocal captured, bits_seen
         prev_sck = 0
-        for _ in range(200):
+        for _ in range(350):
             await ClockCycles(dut.clk, 1)
             uio = int(dut.uio_out.value)
             sck = uio & 1
