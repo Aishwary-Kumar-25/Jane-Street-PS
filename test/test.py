@@ -68,7 +68,7 @@ async def test_spi_via_host_loader(dut):
     await spi_send_24(dut, 0x81, 0x0000)
     await spi_send_24(dut, 0x82, 0x00A5)
 
-        # 3. Start monitoring uio_out BEFORE enabling the engine
+    # 3. Start monitoring uio_out BEFORE enabling the engine
     captured = 0
     bits_seen = 0
 

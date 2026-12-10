@@ -46,6 +46,8 @@ module host_spi_loader (
     reg [4:0]  bit_cnt;
 
     assign spi_miso = tx_shift[7];
+    wire [7:0]  frame_cmd  = rx_shift[22:15];
+    wire [15:0] frame_data = {rx_shift[14:0], mosi_bit};
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -85,27 +87,27 @@ module host_spi_loader (
                     rx_shift <= {rx_shift[22:0], mosi_bit};
                     if (bit_cnt == 5'd23) begin
                         bit_cnt <= 5'd0;
-                        // Execute 24-bit command: {rx_shift[22:15], rx_shift[14:0], mosi_bit}
-                        if (rx_shift[22:21] == 2'b00) begin
+                        // Execute 24-bit command: {frame_cmd[7:0], frame_data[15:0]}
+                        if (frame_cmd[7:6] == 2'b00) begin
                             // 0x00..0x3F: Write IMEM
                             imem_we    <= 1'b1;
-                            imem_addr  <= rx_shift[20:15];
-                            imem_wdata <= {rx_shift[14:0], mosi_bit};
-                        end else if (rx_shift[22:15] == 8'h80) begin
+                            imem_addr  <= frame_cmd[5:0];
+                            imem_wdata <= frame_data;
+                        end else if (frame_cmd == 8'h80) begin
                             // 0x80: CTRL register
-                            en           <= mosi_bit;
-                            shift_lsb    <= rx_shift[0];
-                            side_pindirs <= rx_shift[1];
-                            out_pin_sel  <= rx_shift[4:2];
-                            in_pin_sel   <= rx_shift[7:5];
-                            jmp_pin_sel  <= rx_shift[10:8];
-                        end else if (rx_shift[22:15] == 8'h81) begin
+                            en           <= frame_data[0];
+                            shift_lsb    <= frame_data[1];
+                            side_pindirs <= frame_data[2];
+                            out_pin_sel  <= frame_data[5:3];
+                            in_pin_sel   <= frame_data[8:6];
+                            jmp_pin_sel  <= frame_data[11:9];
+                        end else if (frame_cmd == 8'h81) begin
                             // 0x81: CLK_DIV register
-                            clk_div <= {rx_shift[14:0], mosi_bit};
-                        end else if (rx_shift[22:15] == 8'h82) begin
+                            clk_div <= frame_data;
+                        end else if (frame_cmd == 8'h82) begin
                             // 0x82: Load TX_DATA
                             tx_load <= 1'b1;
-                            tx_data <= {rx_shift[6:0], mosi_bit};
+                            tx_data <= frame_data[7:0];
                         end
                     end else begin
                         bit_cnt <= bit_cnt + 5'd1;
