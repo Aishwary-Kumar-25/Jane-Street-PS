@@ -68,26 +68,32 @@ async def test_spi_via_host_loader(dut):
     await spi_send_24(dut, 0x81, 0x0000)
     await spi_send_24(dut, 0x82, 0x00A5)
 
-    # 3. Enable engine: en=1, out_pin=1, in_pin=3, jmp_pin=3 -> 0x06C9
-    await spi_send_24(dut, 0x80, 0x06C9)
-
-    # 4. Monitor uio_out (bit0=SCK, bit1=MOSI, bit2=CS_N) and capture 8 bits
-    prev_sck = 0
+        # 3. Start monitoring uio_out BEFORE enabling the engine
     captured = 0
     bits_seen = 0
 
-    for _ in range(100):
-        await ClockCycles(dut.clk, 1)
-        uio = int(dut.uio_out.value)
-        sck = uio & 1
-        mosi = (uio >> 1) & 1
-        cs_n = (uio >> 2) & 1
+    async def monitor_spi():
+        nonlocal captured, bits_seen
+        prev_sck = 0
+        for _ in range(200):
+            await ClockCycles(dut.clk, 1)
+            uio = int(dut.uio_out.value)
+            sck = uio & 1
+            mosi = (uio >> 1) & 1
+            cs_n = (uio >> 2) & 1
 
-        if cs_n == 0 and prev_sck == 0 and sck == 1:
-            captured = ((captured << 1) | mosi) & 0xFF
-            bits_seen += 1
-        prev_sck = sck
+            if cs_n == 0 and prev_sck == 0 and sck == 1:
+                captured = ((captured << 1) | mosi) & 0xFF
+                bits_seen += 1
+            prev_sck = sck
+
+    mon_task = cocotb.start_soon(monitor_spi())
+
+    # 4. Enable engine: en=1, out_pin=1, in_pin=3, jmp_pin=3 -> 0x06C9
+    await spi_send_24(dut, 0x80, 0x06C9)
+    await mon_task
 
     dut._log.info(f"Captured {bits_seen} bits over SPI MOSI: 0x{captured:02X}")
     assert bits_seen == 8, f"Expected 8 SCK edges, saw {bits_seen}"
     assert captured == 0xA5, f"Expected 0xA5 on MOSI, got 0x{captured:02X}"
+
