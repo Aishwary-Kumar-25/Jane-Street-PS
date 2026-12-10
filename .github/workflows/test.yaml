@@ -31,6 +31,18 @@ jobs:
           # make will return success even if the tests fail, so check results.xml for failed tests
           python -m cocotb_tools.check_results results.xml
 
+      - name: Run protocol regression testbenches
+        run: |
+          set -euo pipefail
+          for protocol in spi uart i2c; do
+            testbench="tb_${protocol}_xsim"
+            iverilog -g2012 -s "$testbench" \
+              -o "/tmp/${testbench}.vvp" \
+              src/project.v src/host_spi_loader.v src/proto_engine.v \
+              "test/${testbench}.sv"
+            vvp "/tmp/${testbench}.vvp"
+          done
+
       - name: Test Summary
         uses: test-summary/action@v2.6
         with:
