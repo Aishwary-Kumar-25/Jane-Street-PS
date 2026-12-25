@@ -93,7 +93,7 @@ module tb_uart_xsim;
         send_frame(8'h81, 16'h0035); // 54 system clocks per engine tick
         send_frame(8'h82, {8'h00, uart_data});
 
-        if (dut.u_engine.imem[4] !== uart_program[4])
+        if (dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[4] !== uart_program[4])
             $fatal(1, "UART program was not loaded into instruction memory");
         if (dut.u_loader.clk_div !== 16'h0035)
             $fatal(1, "UART clock divider was not loaded");

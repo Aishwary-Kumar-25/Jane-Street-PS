@@ -232,7 +232,8 @@ module tb_v04_xsim;
             begin
                 for (e1_idx = 0; e1_idx < 8; e1_idx = e1_idx + 1) begin
                     @(posedge clk);
-                    while (!(dut.u_aux_engine.en && dut.u_aux_engine.div_cnt == 16'd0 &&
+                    while (!(dut.u_aux_engine.en && dut.u_aux_engine.instr_ready &&
+                             dut.u_aux_engine.div_cnt == 16'd0 &&
                              dut.u_aux_engine.delay_cnt == 3'd0 && dut.u_aux_engine.instr[15:13] == 3'b011))
                         @(posedge clk);
                     if (dut.u_aux_engine.pc !== 8'h81)

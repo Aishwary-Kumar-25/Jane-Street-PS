@@ -32,8 +32,10 @@ surfer tb.fst
 ```sh
 for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth; do
   tb="tb_${protocol}_xsim"
-  iverilog -g2012 -s "$tb" -o "/tmp/${tb}.vvp" \
-    ../src/project.v ../src/host_spi_loader.v ../src/crc_engine.v ../src/sync_fifo.v ../src/proto_engine.v ../src/aux_engine.v "${tb}.sv"
+  iverilog -g2012 -DFUNCTIONAL -DSIM -s "$tb" -o "/tmp/${tb}.vvp" \
+    sram_model/RM_IHPSG13_1P_256x16_c2_bm_bist.v \
+    sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v \
+    ../src/project.v ../src/sram_bb.v ../src/host_spi_loader.v ../src/crc_engine.v ../src/sync_fifo.v ../src/proto_engine.v ../src/aux_engine.v "${tb}.sv"
   vvp "/tmp/${tb}.vvp"
 done
 ```
@@ -43,7 +45,7 @@ done
 From a Vivado Command Prompt in `test\`:
 
 ```bat
-xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\crc_engine.v ..\src\sync_fifo.v ..\src\proto_engine.v ..\src\aux_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv tb_fifo_sync_xsim.sv tb_coder_crc_xsim.sv tb_v04_xsim.sv tb_usb_eth_xsim.sv
+xvlog -sv -d FUNCTIONAL -d SIM sram_model\RM_IHPSG13_1P_256x16_c2_bm_bist.v sram_model\RM_IHPSG13_1P_core_behavioral_bm_bist.v ..\src\project.v ..\src\sram_bb.v ..\src\host_spi_loader.v ..\src\crc_engine.v ..\src\sync_fifo.v ..\src\proto_engine.v ..\src\aux_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv tb_fifo_sync_xsim.sv tb_coder_crc_xsim.sv tb_v04_xsim.sv tb_usb_eth_xsim.sv
 xelab work.tb_spi_xsim -s tb_spi_xsim
 xsim tb_spi_xsim -runall
 xelab work.tb_uart_xsim -s tb_uart_xsim

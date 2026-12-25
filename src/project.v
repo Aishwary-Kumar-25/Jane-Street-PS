@@ -47,8 +47,12 @@ module tt_um_electronics_club_iitk (
     wire        eng1_tx_load;
     wire [7:0]  eng1_tx_data;
     wire [7:0]  eng1_rx_data;
+    wire [7:0]  e0_pc;
+    wire [15:0] e0_instr;
+    wire        e0_instr_ready;
     wire [7:0]  aux_pc;
     wire [15:0] aux_instr;
+    wire        e1_instr_ready;
     wire [7:0]  pin_in_sync;
     wire [7:0]  eng0_uio_out;
     wire [7:0]  eng0_uio_oe;
@@ -257,6 +261,100 @@ module tt_um_electronics_club_iitk (
         .overflow (rx_ovf)
     );
 
+    // --------------------------------------------------------
+    // Shared 256x16 IHP SRAM Macro + 1-cycle Read Arbiter
+    // --------------------------------------------------------
+    reg        sram_rsp_valid;
+    reg        sram_rsp_for_aux;
+    reg [7:0]  sram_rsp_addr;
+
+    reg        e0_instr_valid;
+    reg [7:0]  e0_fetched_pc;
+    reg [15:0] e0_instr_q;
+
+    reg        e1_instr_valid;
+    reg [7:0]  e1_fetched_pc;
+    reg [15:0] e1_instr_q;
+
+    wire [15:0] sram_dout;
+
+    wire e0_sram_hit = sram_rsp_valid && !sram_rsp_for_aux && (sram_rsp_addr == e0_pc);
+    wire e1_sram_hit = sram_rsp_valid &&  sram_rsp_for_aux && (sram_rsp_addr == aux_pc);
+
+    assign e0_instr_ready = (e0_instr_valid && (e0_fetched_pc == e0_pc)) || e0_sram_hit;
+    assign e1_instr_ready = (e1_instr_valid && (e1_fetched_pc == aux_pc)) || e1_sram_hit;
+    assign e0_instr       = e0_sram_hit ? sram_dout : e0_instr_q;
+    assign aux_instr      = e1_sram_hit ? sram_dout : e1_instr_q;
+
+    wire e0_need_fetch = !e0_instr_ready;
+    wire e1_need_fetch = eng1_en && !e1_instr_ready;
+
+    // Priority: 1) host IMEM write, 2) Engine 0 fetch, 3) Engine 1 fetch
+    wire       sram_we    = imem_we;
+    wire       sram_rd_e0 = !imem_we && e0_need_fetch;
+    wire       sram_rd_e1 = !imem_we && !e0_need_fetch && e1_need_fetch;
+    wire       sram_men   = sram_we | sram_rd_e0 | sram_rd_e1;
+    wire       sram_ren   = !sram_we && (sram_rd_e0 | sram_rd_e1);
+    wire [7:0] sram_addr  = sram_we ? imem_addr : (sram_rd_e0 ? e0_pc : aux_pc);
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            sram_rsp_valid   <= 1'b0;
+            sram_rsp_for_aux <= 1'b0;
+            sram_rsp_addr    <= 8'd0;
+            e0_instr_valid   <= 1'b0;
+            e0_fetched_pc    <= 8'd0;
+            e0_instr_q       <= 16'd0;
+            e1_instr_valid   <= 1'b0;
+            e1_fetched_pc    <= 8'd0;
+            e1_instr_q       <= 16'd0;
+        end else if (imem_we) begin
+            // Invalidate cached instructions on host write
+            sram_rsp_valid <= 1'b0;
+            e0_instr_valid <= 1'b0;
+            e1_instr_valid <= 1'b0;
+        end else begin
+            // Capture completed SRAM read from previous cycle
+            if (sram_rsp_valid) begin
+                if (sram_rsp_for_aux) begin
+                    e1_instr_q     <= sram_dout;
+                    e1_fetched_pc  <= sram_rsp_addr;
+                    e1_instr_valid <= 1'b1;
+                end else begin
+                    e0_instr_q     <= sram_dout;
+                    e0_fetched_pc  <= sram_rsp_addr;
+                    e0_instr_valid <= 1'b1;
+                end
+            end
+
+            // Track newly launched SRAM read
+            sram_rsp_valid   <= sram_ren;
+            sram_rsp_for_aux <= sram_rd_e1;
+            sram_rsp_addr    <= sram_rd_e0 ? e0_pc : aux_pc;
+        end
+    end
+
+    // Instance name "sram" matches MACROS and PDN_MACRO_CONNECTIONS in src/config.json
+    RM_IHPSG13_1P_256x16_c2_bm_bist sram (
+        .A_CLK      (clk),
+        .A_MEN      (sram_men),
+        .A_WEN      (sram_we),
+        .A_REN      (sram_ren),
+        .A_ADDR     (sram_addr),
+        .A_DIN      (imem_wdata),
+        .A_DLY      (1'b1),      // mandatory tie-high per IHP macro datasheet
+        .A_DOUT     (sram_dout),
+        .A_BM       (16'hFFFF),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(8'd0),
+        .A_BIST_DIN (16'd0),
+        .A_BIST_BM  (16'd0)
+    );
+
     proto_engine u_engine (
         .clk               (clk),
         .rst_n             (rst_n),
@@ -293,11 +391,9 @@ module tt_um_electronics_club_iitk (
         .crc_eng_init      (crc_eng_init),
         .crc_out_in        (crc_out),
         .crc_next_out_in   (crc_next_out),
-        .imem_we           (imem_we),
-        .imem_addr         (imem_addr),
-        .imem_wdata        (imem_wdata),
-        .aux_pc            (aux_pc),
-        .aux_instr         (aux_instr),
+        .pc                (e0_pc),
+        .instr             (e0_instr),
+        .instr_ready       (e0_instr_ready),
         .pin_in_out        (pin_in_sync),
         .tx_load           (tx_load),
         .tx_data           (tx_data),
@@ -331,6 +427,7 @@ module tt_um_electronics_club_iitk (
         .tx_data      (eng1_tx_data),
         .pc           (aux_pc),
         .instr        (aux_instr),
+        .instr_ready  (e1_instr_ready),
         .pin_in       (pin_in_sync),
         .uio_out      (eng1_uio_out),
         .uio_oe       (eng1_uio_oe),

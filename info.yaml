@@ -18,6 +18,7 @@ project:
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
   - "project.v"
+  - "sram_bb.v"
   - "host_spi_loader.v"
   - "crc_engine.v"
   - "sync_fifo.v"

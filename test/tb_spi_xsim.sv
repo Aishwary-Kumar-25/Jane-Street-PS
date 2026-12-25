@@ -133,12 +133,12 @@ module tb_spi_xsim;
         send_frame(8'h82, 16'h00A5);
 
         for (i = 0; i < 9; i = i + 1) begin
-            if (dut.u_engine.imem[i] !== spi_program[i])
+            if (dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[i] !== spi_program[i])
                 $fatal(1, "IMEM[%0d] expected %04h, got %04h",
-                       i, spi_program[i], dut.u_engine.imem[i]);
+                       i, spi_program[i], dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[i]);
         end
-        if (dut.u_engine.imem[63] !== 16'h1234)
-            $fatal(1, "IMEM[63] write failed, got %04h", dut.u_engine.imem[63]);
+        if (dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[63] !== 16'h1234)
+            $fatal(1, "IMEM[63] write failed, got %04h", dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[63]);
         if (dut.u_loader.clk_div !== 16'h0001)
             $fatal(1, "Clock divider write failed, got %04h", dut.u_loader.clk_div);
 
@@ -175,9 +175,9 @@ module tb_spi_xsim;
         if (captured !== rx_pattern)
             $fatal(1, "Expected host to read RX byte %02h, got %02h",
                    rx_pattern, captured);
-        if (dut.u_engine.imem[0] !== spi_program[0])
+        if (dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[0] !== spi_program[0])
             $fatal(1, "read_rx_byte corrupted IMEM[0]: expected %04h, got %04h",
-                   spi_program[0], dut.u_engine.imem[0]);
+                   spi_program[0], dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[0]);
 
         $display("PASS: SPI host loaded code, transmitted 0xA5, and read RX byte %02h",
                  captured);

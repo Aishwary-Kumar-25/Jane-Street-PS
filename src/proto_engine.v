@@ -48,12 +48,10 @@ module proto_engine (
     input  wire [31:0] crc_out_in,
     input  wire [31:0] crc_next_out_in,
 
-    // Shared 256x16 instruction memory write port + auxiliary engine read port
-    input  wire        imem_we,
-    input  wire [7:0]  imem_addr,
-    input  wire [15:0] imem_wdata,
-    input  wire [7:0]  aux_pc,
-    output wire [15:0] aux_instr,
+    // External shared 256x16 IHP SRAM instruction fetch port
+    output reg  [7:0]  pc,
+    input  wire [15:0] instr,
+    input  wire        instr_ready,
     output wire [7:0]  pin_in_out,
 
     // Legacy direct OSR load + RX data interface
@@ -96,10 +94,8 @@ module proto_engine (
     localparam [1:0] MODE_MANCH = 2'b10;
 
     // --------------------------------------------------------
-    // Internal Registers & Shared 256x16 Memory
+    // Internal Registers (instruction memory lives in external IHP SRAM macro)
     // --------------------------------------------------------
-    reg [15:0] imem [0:255];
-    reg [7:0]  pc;
     reg [1:0]  jmp_page;
     reg [15:0] div_cnt;
     reg [2:0]  delay_cnt;
@@ -138,10 +134,8 @@ module proto_engine (
 
     assign pin_in_out = pin_in;
     assign rx_data    = isr;
-    assign aux_instr  = imem[aux_pc];
 
-    // Decode current instruction
-    wire [15:0] instr    = imem[pc];
+    // Decode current instruction from external SRAM fetch
     wire [2:0]  opcode   = instr[15:13];
     wire [2:0]  delay    = instr[12:10];
     wire        side_en  = instr[9];
@@ -153,8 +147,8 @@ module proto_engine (
 
     wire [2:0] eff_stuff_thresh = (stuff_thresh == 3'd0) ? 3'd6 : stuff_thresh;
 
-    // Execution tick qualifier (resets take strict priority over execution)
-    wire exec_tick  = en && !coder_reset && !cnt_reset && !crc_auto_reset && !resync_hit &&
+    // Execution tick qualifier (resets and SRAM fetch readiness gate execution)
+    wire exec_tick  = en && instr_ready && !coder_reset && !cnt_reset && !crc_auto_reset && !resync_hit &&
                       (div_cnt == 16'd0) && (delay_cnt == 3'd0);
     wire is_out_op  = exec_tick && (opcode == OP_OUT);
     wire is_in_op   = exec_tick && (opcode == OP_IN);
@@ -221,15 +215,6 @@ module proto_engine (
     assign rx_fifo_push  = (is_push_op && !(operand[0] && rx_fifo_full)) || auto_push_fire;
     assign rx_fifo_wdata = auto_push_fire ? next_isr : isr;
     assign tx_fifo_pop   = ((is_pull_op && !tx_fifo_empty) || auto_pull_fire) && !tx_load;
-
-    // --------------------------------------------------------
-    // Instruction Memory Write (not reset for ASIC area; host must load program before en=1)
-    // --------------------------------------------------------
-    always @(posedge clk) begin
-        if (imem_we) begin
-            imem[imem_addr] <= imem_wdata;
-        end
-    end
 
     // --------------------------------------------------------
     // Core Execution Engine
@@ -319,7 +304,7 @@ module proto_engine (
                     // Cycle Delay Counter
                     if (delay_cnt != 3'd0) begin
                         delay_cnt <= delay_cnt - 3'd1;
-                    end else begin
+                    end else if (instr_ready) begin
                         // Side-set: drives uio_out[0] (side_pindirs=0) or uio_oe[0] (side_pindirs=1)
                         if (side_en) begin
                             if (side_pindirs)

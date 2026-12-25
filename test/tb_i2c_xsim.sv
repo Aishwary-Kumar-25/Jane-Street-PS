@@ -144,7 +144,7 @@ module tb_i2c_xsim;
         send_frame(8'h81, 16'h0000);
         send_frame(8'h82, {8'h00, i2c_data});
 
-        if (dut.u_engine.imem[13] !== i2c_program[13])
+        if (dut.sram.i_SRAM_1P_behavioral_bm_bist.memory[13] !== i2c_program[13])
             $fatal(1, "I2C program was not loaded completely");
 
         i2c_monitor = 1'b1;

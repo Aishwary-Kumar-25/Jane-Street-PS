@@ -18,9 +18,10 @@ module aux_engine (
     input  wire        tx_load,
     input  wire [7:0]  tx_data,
 
-    // Shared instruction memory read port (from proto_engine)
+    // Shared instruction memory read port (from external IHP SRAM macro)
     output reg  [7:0]  pc,
     input  wire [15:0] instr,
+    input  wire        instr_ready,
 
     // Protocol I/O (synchronized 2-FF input from proto_engine or top)
     input  wire [7:0]  pin_in,
@@ -91,7 +92,7 @@ module aux_engine (
 
                     if (delay_cnt != 3'd0) begin
                         delay_cnt <= delay_cnt - 3'd1;
-                    end else begin
+                    end else if (instr_ready) begin
                         if (side_en) begin
                             uio_out[side_pin_sel] <= side_val;
                         end
