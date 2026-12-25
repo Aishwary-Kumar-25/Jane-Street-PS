@@ -1,86 +1,55 @@
-# Sample testbench for a Tiny Tapeout project
+# Testbenches
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+This directory contains:
 
-## Setting up
+1. **`test.py` + `tb.v`** — Tiny Tapeout cocotb testbench (runs in RTL and gate-level simulation in CI).
+2. **`tb_spi_xsim.sv`, `tb_uart_xsim.sv`, `tb_i2c_xsim.sv`** — Standalone self-checking SystemVerilog testbenches for SPI Mode 0 (TX + RX + safe `0xFF` readback), UART TX (8N1, ~115.74 kbaud at 50 MHz with `clk_div=53`), and I2C master write (open-drain START/data/ACK/STOP). They run in both **Icarus Verilog** (used by `.github/workflows/test.yaml`) and **Vivado `xsim`**.
 
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
-
-## How to run
-
-To run the RTL simulation:
+## Running cocotb (Icarus Verilog)
 
 ```sh
 make -B
 ```
 
-## Running the SPI self-check with Vivado
-
-The `tb_spi_xsim.sv` testbench is a standalone, self-checking test that can be run with Vivado Simulator. From a Vivado Command Prompt, run:
-
-```bat
-cd test
-xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\proto_engine.v tb_spi_xsim.sv
-xelab -debug typical work.tb_spi_xsim -s tb_spi_xsim
-xsim tb_spi_xsim -runall
-```
-
-The test checks host-SPI instruction writes (including address `0x3F`), control and clock-divider configuration, transmission of `0xA5`, and reception of a known byte (`0x96`) through the engine and back to the host. A passing run prints a `PASS` message with both byte values.
-
-## Running the UART self-check with Vivado
-
-From a Vivado Command Prompt, run:
-
-```bat
-cd test
-xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\proto_engine.v tb_uart_xsim.sv
-xelab -debug typical work.tb_uart_xsim -s tb_uart_xsim
-xsim tb_uart_xsim -runall
-```
-
-The test transmits `0x65` and checks the start bit, LSB-first data, stop bit, and exact 8-engine-tick bit intervals. With a 50 MHz input clock and divider 53, it runs at approximately 115.74 kbaud (close to the standard 115200 baud). A passing run prints `PASS: UART transmitted 0x65 LSB-first at ~115.74 kbaud`.
-
-## Running the I2C self-check with Vivado
-
-From a Vivado Command Prompt, run:
-
-```bat
-cd test
-xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\proto_engine.v tb_i2c_xsim.sv
-xelab -debug typical work.tb_i2c_xsim -s tb_i2c_xsim
-xsim tb_i2c_xsim -runall
-```
-
-The test models open-drain SCL/SDA lines with pull-ups and a slave ACK. It checks the transmitted byte, eight data clocks, ACK, START/STOP conditions, and that both bus lines are released after STOP. A passing run prints a `PASS` message with the transmitted byte.
-
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
+To run gate-level simulation after hardening, copy `../runs/wokwi/results/final/verilog/gl/<top_module>.v` to `gate_level_netlist.v` and run:
 
 ```sh
 make -B GATES=yes
 ```
 
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
-
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
+To view waveforms:
 
 ```sh
 gtkwave tb.fst tb.gtkw
-```
-
-Using Surfer
-
-```sh
+# or
 surfer tb.fst
 ```
+
+## Running the protocol regression testbenches
+
+### With Icarus Verilog
+
+```sh
+for protocol in spi uart i2c; do
+  tb="tb_${protocol}_xsim"
+  iverilog -g2012 -s "$tb" -o "/tmp/${tb}.vvp" \
+    ../src/project.v ../src/host_spi_loader.v ../src/proto_engine.v "${tb}.sv"
+  vvp "/tmp/${tb}.vvp"
+done
+```
+
+### With Vivado Simulator (`xsim`)
+
+From a Vivado Command Prompt in `test\`:
+
+```bat
+xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\proto_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv
+xelab work.tb_spi_xsim -s tb_spi_xsim
+xsim tb_spi_xsim -runall
+xelab work.tb_uart_xsim -s tb_uart_xsim
+xsim tb_uart_xsim -runall
+xelab work.tb_i2c_xsim -s tb_i2c_xsim
+xsim tb_i2c_xsim -runall
+```
+
+Note: The standalone `tb_*_xsim.sv` testbenches inspect internal registers via hierarchical references, so they are for RTL simulation only (not gate-level netlists).

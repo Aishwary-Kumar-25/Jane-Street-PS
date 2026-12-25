@@ -88,6 +88,7 @@ module host_spi_loader (
                     if (bit_cnt == 5'd23) begin
                         bit_cnt <= 5'd0;
                         // Execute 24-bit command: {frame_cmd[7:0], frame_data[15:0]}
+                        // Unmapped commands (e.g. 0xFF) are NOPs and safely clock out rx_data on MISO.
                         if (frame_cmd[7:6] == 2'b00) begin
                             // 0x00..0x3F: Write IMEM
                             imem_we    <= 1'b1;

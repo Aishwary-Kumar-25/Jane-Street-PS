@@ -8,15 +8,14 @@ import argparse
 import re
 import sys
 
-# Opcodes (bits [15:13])
+# Implemented opcodes (bits [15:13])
+# Reserved/unimplemented in current RTL: FIFO (0b100), MOV (0b110)
 OPCODES = {
     "JMP":  0b000,
     "WAIT": 0b001,
     "IN":   0b010,
     "OUT":  0b011,
-    "FIFO": 0b100,
     "SET":  0b101,
-    "MOV":  0b110,
     "IRQ":  0b111,
     "NOP":  0b111,
 }
@@ -97,11 +96,13 @@ def assemble(lines):
 
         # Tokenize mnemonic and arguments
         parts = [p.strip() for p in re.split(r"[\s,]+", line.strip()) if p.strip()]
+        if not parts:
+            raise ValueError(f"Line {lineno}: Missing instruction mnemonic")
         mnemonic = parts[0].upper()
         args = parts[1:]
 
         if mnemonic not in OPCODES:
-            raise ValueError(f"Line {lineno}: Unknown instruction '{mnemonic}'")
+            raise ValueError(f"Line {lineno}: Unknown or unimplemented instruction '{mnemonic}'")
 
         opcode = OPCODES[mnemonic]
         operand = 0
@@ -117,14 +118,22 @@ def assemble(lines):
                 raise ValueError(f"Line {lineno}: SET imm5 out of range (0..31): {imm5}")
             operand = (SET_DST[dst_name] << 5) | imm5
 
-        elif mnemonic in ("OUT", "IN"):
+        elif mnemonic == "OUT":
             if len(args) == 1 and args[0].upper() in ("PINDIRS", "UIO_OE"):
                 operand = (0b011 << 5)
-            elif len(args) == 2:
-                cnt = parse_int(args[1]) & 0x1F
-                operand = cnt
+            elif len(args) == 1 and args[0].upper() in ("PINS", "UIO_OUT"):
+                operand = (0b010 << 5)
             elif len(args) != 0:
-                raise ValueError(f"Line {lineno}: {mnemonic} expects 0, 1 (PINDIRS), or 2 args")
+                raise ValueError(
+                    f"Line {lineno}: OUT expects 0 args or 1 destination (PINS/PINDIRS); "
+                    "bit counts are not supported in current RTL"
+                )
+
+        elif mnemonic == "IN":
+            if len(args) != 0:
+                raise ValueError(
+                    f"Line {lineno}: IN expects 0 args in current RTL (always shifts 1 bit from in_pin_sel)"
+                )
 
 
         elif mnemonic == "JMP":
@@ -154,10 +163,16 @@ def assemble(lines):
             operand = (pol << 7) | idx
 
         elif mnemonic == "NOP":
+            if args:
+                raise ValueError(f"Line {lineno}: NOP does not take any arguments")
             operand = 0x00
 
         elif mnemonic == "IRQ":
-            operand = parse_int(args[0]) & 0xFF if args else 0x00
+            if len(args) > 1:
+                raise ValueError(f"Line {lineno}: IRQ expects 0 or 1 argument")
+            operand = parse_int(args[0]) if args else 0x00
+            if not (0 <= operand <= 255):
+                raise ValueError(f"Line {lineno}: IRQ operand out of range (0..255): {operand}")
 
         word = (opcode << 13) | (delay << 10) | (side_en << 9) | (side_val << 8) | operand
         machine_code.append(word)
@@ -181,7 +196,8 @@ def main():
         sys.exit(1)
 
     nop_word = (OPCODES["NOP"] << 13)  # 0xE000
-    padded = code + [nop_word] * (args.pad - len(code))
+    pad_count = max(0, args.pad - len(code))
+    padded = code + [nop_word] * pad_count
 
     with open(args.output, "w") as f:
         for w in padded:

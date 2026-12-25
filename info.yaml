@@ -3,7 +3,7 @@ project:
   title:        "Protocol Emulator ASIC"      # Project title
   author:       "Electronics club IITK"      # Your name
   discord:      "ak._25"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "general-purpose protocol emulator ASIC."      # One line description of what your project does
+  description:  "General-purpose programmable protocol emulator ASIC."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     50000000       # Clock frequency in Hz (or 0 if not applicable)
 
@@ -11,7 +11,7 @@ project:
   tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_example"
+  top_module:  "tt_um_electronics_club_iitk"
 
   # List your project's source files here.
   # Source files must be in ./src and you must list each source file separately, one per line.
@@ -29,27 +29,27 @@ pinout:
   ui[0]: "HOST_CS_N"
   ui[1]: "HOST_SCLK"
   ui[2]: "HOST_MOSI"
-  ui[3]: "PROTO_IN_0"
-  ui[4]: "PROTO_IN_1"
-  ui[5]: "PROTO_IN_2"
-  ui[6]: "PROTO_IN_3"
-  ui[7]: "PROTO_IN_4"
+  ui[3]: ""
+  ui[4]: ""
+  ui[5]: ""
+  ui[6]: ""
+  ui[7]: ""
 
   # Outputs
   uo[0]: "HOST_MISO"
-  uo[1]: "HOST_IRQ"
-  uo[2]: "PROTO_OUT_0"
-  uo[3]: "PROTO_OUT_1"
-  uo[4]: "PROTO_OUT_2"
-  uo[5]: "PROTO_OUT_3"
-  uo[6]: "PROTO_OUT_4"
-  uo[7]: "PROTO_OUT_5"
+  uo[1]: ""
+  uo[2]: ""
+  uo[3]: ""
+  uo[4]: ""
+  uo[5]: ""
+  uo[6]: ""
+  uo[7]: ""
 
   # Bidirectional pins
-  uio[0]: "PROTO_IO_0 (SCK)"
-  uio[1]: "PROTO_IO_1 (MOSI)"
+  uio[0]: "PROTO_IO_0 (SCK/SCL)"
+  uio[1]: "PROTO_IO_1 (MOSI/TX/SDA)"
   uio[2]: "PROTO_IO_2 (CS_N)"
-  uio[3]: "PROTO_IO_3 (MISO)"
+  uio[3]: "PROTO_IO_3 (MISO/RX)"
   uio[4]: "PROTO_IO_4"
   uio[5]: "PROTO_IO_5"
   uio[6]: "PROTO_IO_6"

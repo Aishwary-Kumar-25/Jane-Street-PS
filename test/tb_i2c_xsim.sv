@@ -29,7 +29,7 @@ module tb_i2c_xsim;
     assign uio_in[1] = (uio_oe[1] || slave_ack_low) ? 1'b0 : 1'b1;
     assign uio_in[7:2] = 6'b000000;
 
-    tt_um_example dut (
+    tt_um_electronics_club_iitk dut (
         .ui_in(ui_in),
         .uo_out(uo_out),
         .uio_in(uio_in),

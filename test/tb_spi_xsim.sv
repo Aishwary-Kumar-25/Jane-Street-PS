@@ -23,7 +23,7 @@ module tb_spi_xsim;
 
     always #10 clk = ~clk;
 
-    tt_um_example dut (
+    tt_um_electronics_club_iitk dut (
         .ui_in(ui_in),
         .uo_out(uo_out),
         .uio_in(uio_in),
@@ -93,10 +93,11 @@ module tb_spi_xsim;
             ui_in = 8'h00;
             repeat (4) @(negedge clk);
 
+            // Drive MOSI=1 (command 0xFF, unmapped NOP) so rx_data shifts out without touching IMEM
             for (bit_index = 23; bit_index >= 0; bit_index = bit_index - 1) begin
-                ui_in = 8'h00;
+                ui_in = 8'h04;
                 repeat (4) @(negedge clk);
-                ui_in = 8'h02;
+                ui_in = 8'h06;
                 repeat (4) @(negedge clk);
                 if (bit_index >= 16)
                     received = {received[6:0], uo_out[0]};
@@ -174,6 +175,9 @@ module tb_spi_xsim;
         if (captured !== rx_pattern)
             $fatal(1, "Expected host to read RX byte %02h, got %02h",
                    rx_pattern, captured);
+        if (dut.u_engine.imem[0] !== spi_program[0])
+            $fatal(1, "read_rx_byte corrupted IMEM[0]: expected %04h, got %04h",
+                   spi_program[0], dut.u_engine.imem[0]);
 
         $display("PASS: SPI host loaded code, transmitted 0xA5, and read RX byte %02h",
                  captured);

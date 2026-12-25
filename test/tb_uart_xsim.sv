@@ -27,7 +27,7 @@ module tb_uart_xsim;
 
     always #10 clk = ~clk;
 
-    tt_um_example dut (
+    tt_um_electronics_club_iitk dut (
         .ui_in(ui_in),
         .uo_out(uo_out),
         .uio_in(uio_in),
