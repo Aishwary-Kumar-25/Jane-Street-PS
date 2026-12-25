@@ -9,12 +9,14 @@ import re
 import sys
 
 # Implemented opcodes (bits [15:13])
-# Reserved/unimplemented in current RTL: FIFO (0b100), MOV (0b110)
+# Reserved/unimplemented in current RTL: MOV (0b110)
 OPCODES = {
     "JMP":  0b000,
     "WAIT": 0b001,
     "IN":   0b010,
     "OUT":  0b011,
+    "PUSH": 0b100,
+    "PULL": 0b100,
     "SET":  0b101,
     "IRQ":  0b111,
     "NOP":  0b111,
@@ -28,6 +30,8 @@ SET_DST = {
     "UIO_OUT": 0b010,
     "PINDIRS": 0b011,
     "UIO_OE":  0b011,
+    "PAGE":    0b100,
+    "CRC":     0b101,
 }
 
 # JMP conditions (operand[7:6])
@@ -47,13 +51,26 @@ def strip_comments(line: str) -> str:
     return line.strip()
 
 def assemble(lines):
-    # Pass 1: Collect labels and clean instruction lines
+    # Pass 1: Collect labels (with optional .org <addr> directive) and clean instruction lines
     labels = {}
-    instructions = []
+    instructions = []  # list of (lineno, addr, text)
+    cur_addr = 0
+    max_addr = 0
 
     for lineno, raw in enumerate(lines, start=1):
         line = strip_comments(raw)
         if not line:
+            continue
+
+        # Support .org <addr> directive for multi-page / dual-engine programs
+        if line.upper().startswith(".ORG"):
+            parts = line.split()
+            if len(parts) != 2:
+                raise ValueError(f"Line {lineno}: .org expects 1 address argument")
+            new_addr = parse_int(parts[1])
+            if not (0 <= new_addr <= 255):
+                raise ValueError(f"Line {lineno}: .org address out of range (0..255): {new_addr}")
+            cur_addr = new_addr
             continue
 
         # Handle label (e.g., "bit_loop:" or "bit_loop: OUT ...")
@@ -62,19 +79,23 @@ def assemble(lines):
             label = label_part.strip()
             if label in labels:
                 raise ValueError(f"Line {lineno}: Duplicate label '{label}'")
-            labels[label] = len(instructions)
+            labels[label] = cur_addr
             line = rest.strip()
             if not line:
                 continue
 
-        instructions.append((lineno, line))
+        if cur_addr > 255:
+            raise ValueError(f"Line {lineno}: Program exceeds 256-word instruction memory")
+        instructions.append((lineno, cur_addr, line))
+        if cur_addr + 1 > max_addr:
+            max_addr = cur_addr + 1
+        cur_addr += 1
 
-    if len(instructions) > 64:
-        raise ValueError(f"Program too large: {len(instructions)} instructions (max 64)")
-
-    # Pass 2: Encode each instruction into 16 bits
-    machine_code = []
-    for lineno, line in instructions:
+    # Pass 2: Encode each instruction into 16 bits with page-aware JMP checking
+    # Note: Tracks active jmp_page updated by SET PAGE, <0..3> (and initialized to 0).
+    machine_map = {}
+    active_page = 0
+    for lineno, addr, line in instructions:
         delay = 0
         side_en = 0
         side_val = 0
@@ -116,24 +137,51 @@ def assemble(lines):
             imm5 = parse_int(args[1])
             if not (0 <= imm5 <= 31):
                 raise ValueError(f"Line {lineno}: SET imm5 out of range (0..31): {imm5}")
+            if dst_name == "PAGE":
+                if not (0 <= imm5 <= 3):
+                    raise ValueError(f"Line {lineno}: SET PAGE out of range (0..3): {imm5}")
+                active_page = imm5
             operand = (SET_DST[dst_name] << 5) | imm5
 
         elif mnemonic == "OUT":
-            if len(args) == 1 and args[0].upper() in ("PINDIRS", "UIO_OE"):
-                operand = (0b011 << 5)
-            elif len(args) == 1 and args[0].upper() in ("PINS", "UIO_OUT"):
-                operand = (0b010 << 5)
-            elif len(args) != 0:
-                raise ValueError(
-                    f"Line {lineno}: OUT expects 0 args or 1 destination (PINS/PINDIRS); "
-                    "bit counts are not supported in current RTL"
-                )
+            if len(args) == 0:
+                operand = 0
+            elif len(args) == 1:
+                a0 = args[0].upper()
+                if a0 in ("PINDIRS", "UIO_OE"):
+                    operand = (0b011 << 5)
+                elif a0 in ("PINS", "UIO_OUT"):
+                    operand = (0b010 << 5)
+                else:
+                    cnt = parse_int(args[0])
+                    if not (1 <= cnt <= 31):
+                        raise ValueError(f"Line {lineno}: OUT bit count out of range (1..31): {cnt}")
+                    operand = cnt
+            elif len(args) == 2:
+                a0 = args[0].upper()
+                if a0 in ("PINDIRS", "UIO_OE"):
+                    dst = 0b011
+                elif a0 in ("PINS", "UIO_OUT"):
+                    dst = 0b010
+                else:
+                    raise ValueError(f"Line {lineno}: Unknown OUT destination '{args[0]}'")
+                cnt = parse_int(args[1])
+                if not (1 <= cnt <= 31):
+                    raise ValueError(f"Line {lineno}: OUT bit count out of range (1..31): {cnt}")
+                operand = (dst << 5) | cnt
+            else:
+                raise ValueError(f"Line {lineno}: OUT expects 0, 1, or 2 args")
 
         elif mnemonic == "IN":
-            if len(args) != 0:
-                raise ValueError(
-                    f"Line {lineno}: IN expects 0 args in current RTL (always shifts 1 bit from in_pin_sel)"
-                )
+            if len(args) == 0:
+                operand = 0
+            elif len(args) == 1:
+                cnt = parse_int(args[0])
+                if not (1 <= cnt <= 31):
+                    raise ValueError(f"Line {lineno}: IN bit count out of range (1..31): {cnt}")
+                operand = cnt
+            else:
+                raise ValueError(f"Line {lineno}: IN expects 0 or 1 arg (bit count 1..31)")
 
 
         elif mnemonic == "JMP":
@@ -149,9 +197,30 @@ def assemble(lines):
             else:
                 raise ValueError(f"Line {lineno}: JMP expects 1 or 2 args")
 
-            target = labels[target_tok] if target_tok in labels else parse_int(target_tok)
-            if not (0 <= target <= 63):
-                raise ValueError(f"Line {lineno}: JMP target out of range (0..63): {target}")
+            if target_tok in labels:
+                target_addr = labels[target_tok]
+                target_page = target_addr >> 6
+                if target_page != active_page:
+                    raise ValueError(
+                        f"Line {lineno}: JMP target '{target_tok}' is at addr {target_addr} "
+                        f"(page {target_page}), but active PAGE is {active_page}; "
+                        f"emit 'SET PAGE, {target_page}' first"
+                    )
+                target = target_addr & 0x3F
+            else:
+                target_addr = parse_int(target_tok)
+                if not (0 <= target_addr <= 255):
+                    raise ValueError(f"Line {lineno}: JMP target out of range (0..255): {target_addr}")
+                if target_addr > 63:
+                    target_page = target_addr >> 6
+                    if target_page != active_page:
+                        raise ValueError(
+                            f"Line {lineno}: JMP target {target_addr} is on page {target_page}, "
+                            f"but active PAGE is {active_page}; emit 'SET PAGE, {target_page}' first"
+                        )
+                    target = target_addr & 0x3F
+                else:
+                    target = target_addr
             operand = (cond << 6) | target
 
         elif mnemonic == "WAIT":
@@ -162,6 +231,21 @@ def assemble(lines):
             idx = parse_int(args[1]) & 0x7
             operand = (pol << 7) | idx
 
+        elif mnemonic in ("PUSH", "PULL"):
+            is_pull = 1 if mnemonic == "PULL" else 0
+            block = 0
+            if len(args) > 1:
+                raise ValueError(f"Line {lineno}: {mnemonic} expects 0 or 1 arg (BLOCK/NOBLOCK)")
+            if len(args) == 1:
+                mode = args[0].upper()
+                if mode == "BLOCK":
+                    block = 1
+                elif mode == "NOBLOCK":
+                    block = 0
+                else:
+                    raise ValueError(f"Line {lineno}: {mnemonic} mode must be BLOCK or NOBLOCK, got '{args[0]}'")
+            operand = (is_pull << 7) | block
+
         elif mnemonic == "NOP":
             if args:
                 raise ValueError(f"Line {lineno}: NOP does not take any arguments")
@@ -170,14 +254,20 @@ def assemble(lines):
         elif mnemonic == "IRQ":
             if len(args) > 1:
                 raise ValueError(f"Line {lineno}: IRQ expects 0 or 1 argument")
-            operand = parse_int(args[0]) if args else 0x00
-            if not (0 <= operand <= 255):
-                raise ValueError(f"Line {lineno}: IRQ operand out of range (0..255): {operand}")
+            if not args:
+                operand = 0x01
+            elif args[0].upper() == "CLR":
+                operand = 0x80
+            else:
+                operand = parse_int(args[0])
+                if not (0 <= operand <= 255):
+                    raise ValueError(f"Line {lineno}: IRQ operand out of range (0..255): {operand}")
 
         word = (opcode << 13) | (delay << 10) | (side_en << 9) | (side_val << 8) | operand
-        machine_code.append(word)
+        machine_map[addr] = word
 
-    return machine_code
+    nop_word = (OPCODES["NOP"] << 13)  # 0xE000
+    return [machine_map.get(a, nop_word) for a in range(max_addr)]
 
 def main():
     parser = argparse.ArgumentParser(description="Assemble .asm to .hex for proto_engine")

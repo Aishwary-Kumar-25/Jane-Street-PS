@@ -7,7 +7,7 @@ module tt_um_electronics_club_iitk (
     output wire [7:0] uio_out,  // IOs: Output path
     output wire [7:0] uio_oe,   // IOs: Enable path (1=output, 0=input)
     input  wire       ena,      // Always 1 when the design is powered
-    input  wire       clk,      // 50 MHz clock
+    input  wire       clk,      // 50 MHz nominal clock (60 MHz capable for USB LS / 10BASE-T)
     input  wire       rst_n     // Active-low reset
 );
 
@@ -18,66 +18,335 @@ module tt_um_electronics_club_iitk (
     wire [2:0]  out_pin_sel;
     wire [2:0]  in_pin_sel;
     wire [2:0]  jmp_pin_sel;
+    wire        sync_bypass;
+    wire [1:0]  resync_mode;
+    wire [15:0] resync_div_reload;
+
+    // Extended engine config & IMEM banking
+    wire        imem_bank;
+    wire        auto_push_en;
+    wire        auto_pull_en;
+    wire        cnt_reset;
+    wire [1:0]  jmp_page_init;
+    wire [4:0]  crc_skip_bytes;
+    wire        crc_auto_en;
+    wire [1:0]  crc_append_cnt_m1;
+    wire        crc_auto_reset;
+
+    // Auxiliary Engine 1 config & I/O
+    wire        eng1_en;
+    wire        eng1_shift_lsb;
+    wire [7:0]  eng1_start_pc;
+    wire [2:0]  eng1_out_pin_sel;
+    wire [2:0]  eng1_in_pin_sel;
+    wire [2:0]  eng1_jmp_pin_sel;
+    wire [2:0]  eng1_side_pin_sel;
+    wire        eng1_reset;
+    wire [15:0] eng1_clk_div;
+    wire [7:0]  eng1_pin_mask;
+    wire        eng1_tx_load;
+    wire [7:0]  eng1_tx_data;
+    wire [7:0]  eng1_rx_data;
+    wire [7:0]  aux_pc;
+    wire [15:0] aux_instr;
+    wire [7:0]  pin_in_sync;
+    wire [7:0]  eng0_uio_out;
+    wire [7:0]  eng0_uio_oe;
+    wire [7:0]  eng1_uio_out;
+    wire [7:0]  eng1_uio_oe;
+
+    // Line coder & bit-stuffer config
+    wire [1:0]  line_mode;
+    wire        coder_inv;
+    wire        diff_tx_en;
+    wire        bit_stuff_en;
+    wire [2:0]  stuff_thresh;
+    wire        coder_reset;
+    wire        nrzi_init;
+    wire        crc_tx_en;
+    wire        crc_rx_en;
+    wire        line_err;
+
+    // Configurable CRC engine wires
+    wire        crc_init_strobe;
+    wire        crc_init_ones;
+    wire        crc_xorout;
+    wire [31:0] crc_poly;
+    wire [4:0]  crc_width_m1;
+    wire        crc_lsb_first;
+    wire        crc_en;
+    wire        crc_host_step;
+    wire        crc_host_step_val;
+    wire        crc_eng_bit_en;
+    wire        crc_eng_bit_val;
+    wire        crc_eng_init;
+    wire [31:0] crc_out;
+    wire [31:0] crc_next_out;
+
+    wire        crc_bit_en  = crc_host_step | crc_eng_bit_en;
+    wire        crc_bit_val = crc_host_step ? crc_host_step_val : crc_eng_bit_val;
+    wire        crc_init_any = crc_init_strobe | crc_eng_init;
 
     wire        imem_we;
-    wire [5:0]  imem_addr;
+    wire [7:0]  imem_addr;
     wire [15:0] imem_wdata;
 
     wire        tx_load;
     wire [7:0]  tx_data;
     wire [7:0]  rx_data;
 
+    // TX FIFO (host -> engine)
+    wire        tx_fifo_push;
+    wire [7:0]  tx_fifo_wdata;
+    wire        tx_fifo_pop;
+    wire [7:0]  tx_fifo_rdata;
+    wire        tx_fifo_clear;
+    wire        tx_fifo_empty;
+    wire        tx_fifo_full;
+    wire [4:0]  tx_fifo_count;
+    wire        tx_ovf;
+
+    // RX FIFO (engine -> host)
+    wire        rx_fifo_push;
+    wire [7:0]  rx_fifo_wdata;
+    wire        rx_fifo_pop;
+    wire [7:0]  rx_fifo_rdata;
+    wire        rx_fifo_clear;
+    wire        rx_fifo_empty;
+    wire        rx_fifo_full;
+    wire [4:0]  rx_fifo_count;
+    wire        rx_ovf;
+
+    wire        irq_sw;
+    wire        irq_sw_clr;
     wire        host_miso;
+    wire        host_irq;
 
     host_spi_loader u_loader (
-        .clk          (clk),
-        .rst_n        (rst_n),
-        .spi_cs_n     (ui_in[0]),
-        .spi_sclk     (ui_in[1]),
-        .spi_mosi     (ui_in[2]),
-        .spi_miso     (host_miso),
-        .en           (en),
-        .clk_div      (clk_div),
-        .shift_lsb    (shift_lsb),
-        .side_pindirs (side_pindirs),
-        .out_pin_sel  (out_pin_sel),
-        .in_pin_sel   (in_pin_sel),
-        .jmp_pin_sel  (jmp_pin_sel),
-        .imem_we      (imem_we),
-        .imem_addr    (imem_addr),
-        .imem_wdata   (imem_wdata),
-        .tx_load      (tx_load),
-        .tx_data      (tx_data),
-        .rx_data      (rx_data)
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .spi_cs_n          (ui_in[0]),
+        .spi_sclk          (ui_in[1]),
+        .spi_mosi          (ui_in[2]),
+        .spi_miso          (host_miso),
+        .en                (en),
+        .clk_div           (clk_div),
+        .shift_lsb         (shift_lsb),
+        .side_pindirs      (side_pindirs),
+        .out_pin_sel       (out_pin_sel),
+        .in_pin_sel        (in_pin_sel),
+        .jmp_pin_sel       (jmp_pin_sel),
+        .sync_bypass       (sync_bypass),
+        .resync_mode       (resync_mode),
+        .resync_div_reload (resync_div_reload),
+        .imem_bank         (imem_bank),
+        .auto_push_en      (auto_push_en),
+        .auto_pull_en      (auto_pull_en),
+        .cnt_reset         (cnt_reset),
+        .jmp_page_init     (jmp_page_init),
+        .crc_skip_bytes    (crc_skip_bytes),
+        .crc_auto_en       (crc_auto_en),
+        .crc_append_cnt_m1 (crc_append_cnt_m1),
+        .crc_auto_reset    (crc_auto_reset),
+        .eng1_en           (eng1_en),
+        .eng1_shift_lsb    (eng1_shift_lsb),
+        .eng1_start_pc     (eng1_start_pc),
+        .eng1_out_pin_sel  (eng1_out_pin_sel),
+        .eng1_in_pin_sel   (eng1_in_pin_sel),
+        .eng1_jmp_pin_sel  (eng1_jmp_pin_sel),
+        .eng1_side_pin_sel (eng1_side_pin_sel),
+        .eng1_reset        (eng1_reset),
+        .eng1_clk_div      (eng1_clk_div),
+        .eng1_pin_mask     (eng1_pin_mask),
+        .eng1_tx_load      (eng1_tx_load),
+        .eng1_tx_data      (eng1_tx_data),
+        .eng1_rx_data      (eng1_rx_data),
+        .line_mode         (line_mode),
+        .coder_inv         (coder_inv),
+        .diff_tx_en        (diff_tx_en),
+        .bit_stuff_en      (bit_stuff_en),
+        .stuff_thresh      (stuff_thresh),
+        .coder_reset       (coder_reset),
+        .nrzi_init         (nrzi_init),
+        .crc_tx_en         (crc_tx_en),
+        .crc_rx_en         (crc_rx_en),
+        .line_err          (line_err),
+        .crc_init_strobe   (crc_init_strobe),
+        .crc_init_ones     (crc_init_ones),
+        .crc_xorout        (crc_xorout),
+        .crc_poly          (crc_poly),
+        .crc_width_m1      (crc_width_m1),
+        .crc_lsb_first     (crc_lsb_first),
+        .crc_en            (crc_en),
+        .crc_host_step     (crc_host_step),
+        .crc_host_step_val (crc_host_step_val),
+        .crc_out           (crc_out),
+        .imem_we           (imem_we),
+        .imem_addr         (imem_addr),
+        .imem_wdata        (imem_wdata),
+        .tx_load           (tx_load),
+        .tx_data           (tx_data),
+        .rx_data           (rx_data),
+        .tx_fifo_push      (tx_fifo_push),
+        .tx_fifo_wdata     (tx_fifo_wdata),
+        .rx_fifo_pop       (rx_fifo_pop),
+        .rx_fifo_rdata     (rx_fifo_rdata),
+        .tx_fifo_clear     (tx_fifo_clear),
+        .rx_fifo_clear     (rx_fifo_clear),
+        .tx_fifo_empty     (tx_fifo_empty),
+        .tx_fifo_full      (tx_fifo_full),
+        .rx_fifo_empty     (rx_fifo_empty),
+        .rx_fifo_full      (rx_fifo_full),
+        .rx_fifo_count     (rx_fifo_count),
+        .tx_ovf            (tx_ovf),
+        .rx_ovf            (rx_ovf),
+        .irq_sw            (irq_sw),
+        .irq_sw_clr        (irq_sw_clr),
+        .host_irq          (host_irq)
+    );
+
+    crc_engine u_crc (
+        .clk         (clk),
+        .rst_n       (rst_n),
+        .en          (crc_en),
+        .init_strobe (crc_init_any),
+        .init_ones   (crc_init_ones),
+        .lsb_first   (crc_lsb_first),
+        .xorout      (crc_xorout),
+        .width_m1    (crc_width_m1),
+        .poly        (crc_poly),
+        .bit_en      (crc_bit_en),
+        .bit_in      (crc_bit_val),
+        .crc_out     (crc_out),
+        .crc_next_out(crc_next_out)
+    );
+
+    sync_fifo #(
+        .DATA_W (8),
+        .DEPTH  (16),
+        .ADDR_W (4)
+    ) u_tx_fifo (
+        .clk      (clk),
+        .rst_n    (rst_n),
+        .clear    (tx_fifo_clear),
+        .wr_en    (tx_fifo_push),
+        .wr_data  (tx_fifo_wdata),
+        .rd_en    (tx_fifo_pop),
+        .rd_data  (tx_fifo_rdata),
+        .full     (tx_fifo_full),
+        .empty    (tx_fifo_empty),
+        .count    (tx_fifo_count),
+        .overflow (tx_ovf)
+    );
+
+    sync_fifo #(
+        .DATA_W (8),
+        .DEPTH  (16),
+        .ADDR_W (4)
+    ) u_rx_fifo (
+        .clk      (clk),
+        .rst_n    (rst_n),
+        .clear    (rx_fifo_clear),
+        .wr_en    (rx_fifo_push),
+        .wr_data  (rx_fifo_wdata),
+        .rd_en    (rx_fifo_pop),
+        .rd_data  (rx_fifo_rdata),
+        .full     (rx_fifo_full),
+        .empty    (rx_fifo_empty),
+        .count    (rx_fifo_count),
+        .overflow (rx_ovf)
     );
 
     proto_engine u_engine (
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .en                (en),
+        .clk_div           (clk_div),
+        .shift_lsb         (shift_lsb),
+        .side_pindirs      (side_pindirs),
+        .out_pin_sel       (out_pin_sel),
+        .in_pin_sel        (in_pin_sel),
+        .jmp_pin_sel       (jmp_pin_sel),
+        .sync_bypass       (sync_bypass),
+        .resync_mode       (resync_mode),
+        .resync_div_reload (resync_div_reload),
+        .auto_push_en      (auto_push_en),
+        .auto_pull_en      (auto_pull_en),
+        .cnt_reset         (cnt_reset),
+        .jmp_page_init     (jmp_page_init),
+        .crc_skip_bytes    (crc_skip_bytes),
+        .crc_auto_en       (crc_auto_en),
+        .crc_append_cnt_m1 (crc_append_cnt_m1),
+        .crc_auto_reset    (crc_auto_reset),
+        .line_mode         (line_mode),
+        .coder_inv         (coder_inv),
+        .diff_tx_en        (diff_tx_en),
+        .bit_stuff_en      (bit_stuff_en),
+        .stuff_thresh      (stuff_thresh),
+        .coder_reset       (coder_reset),
+        .nrzi_init         (nrzi_init),
+        .crc_tx_en         (crc_tx_en),
+        .crc_rx_en         (crc_rx_en),
+        .line_err          (line_err),
+        .crc_eng_bit_en    (crc_eng_bit_en),
+        .crc_eng_bit_val   (crc_eng_bit_val),
+        .crc_eng_init      (crc_eng_init),
+        .crc_out_in        (crc_out),
+        .crc_next_out_in   (crc_next_out),
+        .imem_we           (imem_we),
+        .imem_addr         (imem_addr),
+        .imem_wdata        (imem_wdata),
+        .aux_pc            (aux_pc),
+        .aux_instr         (aux_instr),
+        .pin_in_out        (pin_in_sync),
+        .tx_load           (tx_load),
+        .tx_data           (tx_data),
+        .rx_data           (rx_data),
+        .tx_fifo_pop       (tx_fifo_pop),
+        .tx_fifo_rdata     (tx_fifo_rdata),
+        .tx_fifo_empty     (tx_fifo_empty),
+        .rx_fifo_push      (rx_fifo_push),
+        .rx_fifo_wdata     (rx_fifo_wdata),
+        .rx_fifo_full      (rx_fifo_full),
+        .irq_sw_clr        (irq_sw_clr),
+        .irq_sw            (irq_sw),
+        .uio_in            (uio_in),
+        .uio_out           (eng0_uio_out),
+        .uio_oe            (eng0_uio_oe)
+    );
+
+    aux_engine u_aux_engine (
         .clk          (clk),
         .rst_n        (rst_n),
-        .en           (en),
-        .clk_div      (clk_div),
-        .shift_lsb    (shift_lsb),
-        .side_pindirs (side_pindirs),
-        .out_pin_sel  (out_pin_sel),
-        .in_pin_sel   (in_pin_sel),
-        .jmp_pin_sel  (jmp_pin_sel),
-        .imem_we      (imem_we),
-        .imem_addr    (imem_addr),
-        .imem_wdata   (imem_wdata),
-        .tx_load      (tx_load),
-        .tx_data      (tx_data),
-        .rx_data      (rx_data),
-        .uio_in       (uio_in),
-        .uio_out      (uio_out),
-        .uio_oe       (uio_oe)
+        .en           (eng1_en),
+        .eng_reset    (eng1_reset),
+        .start_pc     (eng1_start_pc),
+        .clk_div      (eng1_clk_div),
+        .shift_lsb    (eng1_shift_lsb),
+        .out_pin_sel  (eng1_out_pin_sel),
+        .in_pin_sel   (eng1_in_pin_sel),
+        .jmp_pin_sel  (eng1_jmp_pin_sel),
+        .side_pin_sel (eng1_side_pin_sel),
+        .tx_load      (eng1_tx_load),
+        .tx_data      (eng1_tx_data),
+        .pc           (aux_pc),
+        .instr        (aux_instr),
+        .pin_in       (pin_in_sync),
+        .uio_out      (eng1_uio_out),
+        .uio_oe       (eng1_uio_oe),
+        .rx_data      (eng1_rx_data)
     );
+
+    // Per-pin ownership mux: eng1_pin_mask[p]=1 assigns uio[p] to Engine 1, 0 to Engine 0
+    assign uio_out = (eng1_uio_out & eng1_pin_mask) | (eng0_uio_out & ~eng1_pin_mask);
+    assign uio_oe  = (eng1_uio_oe  & eng1_pin_mask) | (eng0_uio_oe  & ~eng1_pin_mask);
 
     // Output assignments
     assign uo_out[0]   = host_miso;
-    assign uo_out[1]   = 1'b0;      // HOST_IRQ (reserved for FIFO/IRQ upgrade)
+    assign uo_out[1]   = host_irq;
     assign uo_out[7:2] = 6'b000000;
 
     // Prevent unused-signal lint warnings in Tiny Tapeout precheck
-    wire _unused = &{ena, ui_in[7:3], 1'b0};
+    wire _unused = &{ena, ui_in[7:3], tx_fifo_count, 1'b0};
 
 endmodule

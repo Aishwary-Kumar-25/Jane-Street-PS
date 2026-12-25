@@ -10,11 +10,14 @@ A general-purpose, reprogrammable protocol emulator ASIC designed for the [Jane 
 ## Repository Layout
 
 - `src/project.v` — Tiny Tapeout top-level wrapper
-- `src/host_spi_loader.v` — Synchronized 24-bit SPI Mode 0 host loader
-- `src/proto_engine.v` — 16-bit PIO-inspired programmable protocol engine
+- `src/host_spi_loader.v` — Synchronized 24-bit SPI Mode 0 host loader, status/IRQ & config controller
+- `src/crc_engine.v` — Configurable 1..32-bit serial CRC/LFSR engine (USB CRC-5/16, Ethernet CRC-32, CAN, SMBus)
+- `src/sync_fifo.v` — 16 x 8-bit FWFT synchronous FIFO (TX and RX)
+- `src/proto_engine.v` — Engine 0: 256 x 16-bit shared IMEM, bit-count `OUT`/`IN`, auto-push/pull, 2-FF sync, edge resync, NRZI/Manchester & bit-stuffer
+- `src/aux_engine.v` — Engine 1: compact concurrent protocol engine sharing Engine 0's 256 x 16-bit IMEM
 - `tools/asm.py` — Two-pass Python assembler for the 16-bit ISA
-- `programs/` — Example microcode (`spi.asm`, `uart.asm`, `i2c.asm`) and assembled `.hex` files
-- `test/` — cocotb testbench (`test.py`) and standalone SPI/UART/I2C self-checking testbenches
+- `programs/` — Example microcode (`spi.asm`, `uart.asm`, `i2c.asm`, `usb_ls_tx.asm`, `eth_10baset_tx.asm`) and assembled `.hex` files
+- `test/` — cocotb testbench (`test.py`) and 7 standalone self-checking testbenches (incl. 60 MHz sim-only USB LS & 10BASE-T TX)
 
 ## Quick Start
 

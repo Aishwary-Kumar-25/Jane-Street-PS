@@ -34,11 +34,11 @@ jobs:
       - name: Run protocol regression testbenches
         run: |
           set -euo pipefail
-          for protocol in spi uart i2c; do
+          for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth; do
             testbench="tb_${protocol}_xsim"
             iverilog -g2012 -s "$testbench" \
               -o "/tmp/${testbench}.vvp" \
-              src/project.v src/host_spi_loader.v src/proto_engine.v \
+              src/project.v src/host_spi_loader.v src/crc_engine.v src/sync_fifo.v src/proto_engine.v src/aux_engine.v \
               "test/${testbench}.sv"
             vvp "/tmp/${testbench}.vvp"
           done

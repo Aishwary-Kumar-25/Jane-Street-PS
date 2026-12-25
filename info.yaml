@@ -19,7 +19,10 @@ project:
   source_files:
   - "project.v"
   - "host_spi_loader.v"
+  - "crc_engine.v"
+  - "sync_fifo.v"
   - "proto_engine.v"
+  - "aux_engine.v"
 
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
@@ -37,7 +40,7 @@ pinout:
 
   # Outputs
   uo[0]: "HOST_MISO"
-  uo[1]: ""
+  uo[1]: "HOST_IRQ"
   uo[2]: ""
   uo[3]: ""
   uo[4]: ""

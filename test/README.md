@@ -3,7 +3,7 @@
 This directory contains:
 
 1. **`test.py` + `tb.v`** — Tiny Tapeout cocotb testbench (runs in RTL and gate-level simulation in CI).
-2. **`tb_spi_xsim.sv`, `tb_uart_xsim.sv`, `tb_i2c_xsim.sv`** — Standalone self-checking SystemVerilog testbenches for SPI Mode 0 (TX + RX + safe `0xFF` readback), UART TX (8N1, ~115.74 kbaud at 50 MHz with `clk_div=53`), and I2C master write (open-drain START/data/ACK/STOP). They run in both **Icarus Verilog** (used by `.github/workflows/test.yaml`) and **Vivado `xsim`**.
+2. **`tb_spi_xsim.sv`, `tb_uart_xsim.sv`, `tb_i2c_xsim.sv`, `tb_fifo_sync_xsim.sv`, `tb_coder_crc_xsim.sv`, `tb_v04_xsim.sv`, `tb_usb_eth_xsim.sv`** — Standalone self-checking SystemVerilog testbenches covering SPI, UART, I2C, FIFOs/IRQ/2-FF sync/resync, line coding + CRC, v0.4 (256x16 IMEM, `OUT 8`/`IN 8`, auto-push/pull, dual engine), and end-to-end **60 MHz USB Low-Speed (1.5 Mbps)** + **10BASE-T Ethernet (10 Mbps Manchester + concurrent NLP)** packet verification. They run in both **Icarus Verilog** (CI) and **Vivado `xsim`**.
 
 ## Running cocotb (Icarus Verilog)
 
@@ -30,10 +30,10 @@ surfer tb.fst
 ### With Icarus Verilog
 
 ```sh
-for protocol in spi uart i2c; do
+for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth; do
   tb="tb_${protocol}_xsim"
   iverilog -g2012 -s "$tb" -o "/tmp/${tb}.vvp" \
-    ../src/project.v ../src/host_spi_loader.v ../src/proto_engine.v "${tb}.sv"
+    ../src/project.v ../src/host_spi_loader.v ../src/crc_engine.v ../src/sync_fifo.v ../src/proto_engine.v ../src/aux_engine.v "${tb}.sv"
   vvp "/tmp/${tb}.vvp"
 done
 ```
@@ -43,13 +43,23 @@ done
 From a Vivado Command Prompt in `test\`:
 
 ```bat
-xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\proto_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv
+xvlog -sv ..\src\project.v ..\src\host_spi_loader.v ..\src\crc_engine.v ..\src\sync_fifo.v ..\src\proto_engine.v ..\src\aux_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv tb_fifo_sync_xsim.sv tb_coder_crc_xsim.sv tb_v04_xsim.sv tb_usb_eth_xsim.sv
 xelab work.tb_spi_xsim -s tb_spi_xsim
 xsim tb_spi_xsim -runall
 xelab work.tb_uart_xsim -s tb_uart_xsim
 xsim tb_uart_xsim -runall
 xelab work.tb_i2c_xsim -s tb_i2c_xsim
 xsim tb_i2c_xsim -runall
+xelab work.tb_fifo_sync_xsim -s tb_fifo_sync_xsim
+xsim tb_fifo_sync_xsim -runall
+xelab work.tb_coder_crc_xsim -s tb_coder_crc_xsim
+xsim tb_coder_crc_xsim -runall
+xelab work.tb_v04_xsim -s tb_v04_xsim
+xsim tb_v04_xsim -runall
+xelab work.tb_usb_eth_xsim -s tb_usb_eth_xsim
+xsim tb_usb_eth_xsim -runall
 ```
 
-Note: The standalone `tb_*_xsim.sv` testbenches inspect internal registers via hierarchical references, so they are for RTL simulation only (not gate-level netlists).
+Note: The standalone `tb_*_xsim.sv` testbenches inspect internal registers via hierarchical references, so they are for RTL simulation only (not gate-level netlists). Also note that Vivado `xsim` can return process exit code `0` even when `$fatal` fires—always check simulator output for `Fatal:` or `ERROR:`.
+
+The `tb_usb_eth_xsim.sv` bench runs at a **60 MHz simulation clock** (project timing in `info.yaml` / `src/config.json` is still **50 MHz** / 20 ns until 60 MHz closes timing in `gds.yaml`).

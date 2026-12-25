@@ -10,7 +10,7 @@ module host_spi_loader (
     input  wire        spi_mosi,
     output wire        spi_miso,
 
-    // Engine control & configuration outputs
+    // Engine 0 control & configuration outputs
     output reg         en,
     output reg  [15:0] clk_div,
     output reg         shift_lsb,
@@ -18,22 +18,106 @@ module host_spi_loader (
     output reg  [2:0]  out_pin_sel,
     output reg  [2:0]  in_pin_sel,
     output reg  [2:0]  jmp_pin_sel,
+    output reg         sync_bypass,
+    output reg  [1:0]  resync_mode,
+    output reg  [15:0] resync_div_reload,
 
-    // Instruction memory write port
+    // Extended engine config & IMEM banking (cmd 0x8B)
+    output reg         imem_bank,
+    output reg         auto_push_en,
+    output reg         auto_pull_en,
+    output reg         cnt_reset,
+    output reg  [1:0]  jmp_page_init,
+
+    // Gapless CRC header-skip & auto-append config (cmd 0x8F)
+    output reg  [4:0]  crc_skip_bytes,
+    output reg         crc_auto_en,
+    output reg  [1:0]  crc_append_cnt_m1,
+    output reg         crc_auto_reset,
+
+    // Auxiliary Engine 1 config (cmds 0x8B..0x8E)
+    output reg         eng1_en,
+    output reg         eng1_shift_lsb,
+    output reg  [7:0]  eng1_start_pc,
+    output reg  [2:0]  eng1_out_pin_sel,
+    output reg  [2:0]  eng1_in_pin_sel,
+    output reg  [2:0]  eng1_jmp_pin_sel,
+    output reg  [2:0]  eng1_side_pin_sel,
+    output reg         eng1_reset,
+    output reg  [15:0] eng1_clk_div,
+    output reg  [7:0]  eng1_pin_mask,
+    output reg         eng1_tx_load,
+    output reg  [7:0]  eng1_tx_data,
+    input  wire [7:0]  eng1_rx_data,
+
+    // Line coder & bit-stuffer configuration (cmd 0x87)
+    output reg  [1:0]  line_mode,
+    output reg         coder_inv,
+    output reg         diff_tx_en,
+    output reg         bit_stuff_en,
+    output reg  [2:0]  stuff_thresh,
+    output reg         coder_reset,
+    output reg         nrzi_init,
+    output reg         crc_tx_en,
+    output reg         crc_rx_en,
+    input  wire        line_err,
+
+    // Configurable CRC engine control (cmds 0x87..0x8A)
+    output reg         crc_init_strobe,
+    output reg         crc_init_ones,
+    output reg         crc_xorout,
+    output reg  [31:0] crc_poly,
+    output reg  [4:0]  crc_width_m1,
+    output reg         crc_lsb_first,
+    output reg         crc_en,
+    output reg         crc_host_step,
+    output reg         crc_host_step_val,
+    input  wire [31:0] crc_out,
+
+    // Shared 256x16 instruction memory write port
     output reg         imem_we,
-    output reg  [5:0]  imem_addr,
+    output reg  [7:0]  imem_addr,
     output reg  [15:0] imem_wdata,
 
-    // TX/RX data interface
+    // Legacy direct OSR load + RX fallback
     output reg         tx_load,
     output reg  [7:0]  tx_data,
-    input  wire [7:0]  rx_data
+    input  wire [7:0]  rx_data,
+
+    // TX/RX FIFO host ports
+    output reg         tx_fifo_push,
+    output reg  [7:0]  tx_fifo_wdata,
+    output reg         rx_fifo_pop,
+    input  wire [7:0]  rx_fifo_rdata,
+    output reg         tx_fifo_clear,
+    output reg         rx_fifo_clear,
+
+    // Status & IRQ control
+    input  wire        tx_fifo_empty,
+    input  wire        tx_fifo_full,
+    input  wire        rx_fifo_empty,
+    input  wire        rx_fifo_full,
+    input  wire [4:0]  rx_fifo_count,
+    input  wire        tx_ovf,
+    input  wire        rx_ovf,
+    input  wire        irq_sw,
+    output reg         irq_sw_clr,
+    output wire        host_irq
 );
 
-    // 2-FF synchronizers for external SPI signals (ASIC-safe CDC)
+    // 2-FF / 3-FF synchronizers for external SPI signals (ASIC-safe CDC)
     reg [2:0] cs_sync;
     reg [2:0] sclk_sync;
     reg [1:0] mosi_sync;
+
+    // IRQ enable mask (cmd 0x84)
+    reg irq_en_rx_ne;
+    reg irq_en_tx_empty;
+    reg irq_en_sw;
+    reg irq_en_ovf;
+
+    // MISO readback mux selector (cmd 0x8A[13:11])
+    reg [2:0] read_mode;
 
     wire cs_active  = ~cs_sync[1];
     wire cs_falling = cs_sync[2] & ~cs_sync[1];
@@ -42,37 +126,135 @@ module host_spi_loader (
     wire mosi_bit   = mosi_sync[1];
 
     reg [23:0] rx_shift;
-    reg [7:0]  tx_shift;
+    reg [23:0] tx_shift;
     reg [4:0]  bit_cnt;
+    reg        rx_pop_armed; // Prevents 0x86 from popping unseen bytes or mid-frame pushes
 
-    assign spi_miso = tx_shift[7];
+    assign spi_miso = tx_shift[23];
+
     wire [7:0]  frame_cmd  = rx_shift[22:15];
     wire [15:0] frame_data = {rx_shift[14:0], mosi_bit};
 
+    assign host_irq = (irq_en_rx_ne    & ~rx_fifo_empty) |
+                      (irq_en_tx_empty &  tx_fifo_empty) |
+                      (irq_en_sw       &  irq_sw)        |
+                      (irq_en_ovf      & (tx_ovf | rx_ovf));
+
+    wire [7:0] status_byte = {
+        rx_ovf,
+        tx_ovf,
+        irq_sw,
+        host_irq,
+        rx_fifo_full,
+        rx_fifo_empty,
+        tx_fifo_full,
+        tx_fifo_empty
+    };
+
+    // Return RX FIFO head byte when available; otherwise fall back to legacy ISR byte
+    wire [7:0] readback_byte = rx_fifo_empty ? rx_data : rx_fifo_rdata;
+
+    reg [23:0] miso_load_val;
+    always @(*) begin
+        case (read_mode)
+            3'b001:  miso_load_val = {crc_out[15:0],  status_byte};
+            3'b010:  miso_load_val = {crc_out[31:16], status_byte};
+            3'b011:  miso_load_val = {7'd0, line_err, status_byte, 3'b000, rx_fifo_count};
+            3'b100:  miso_load_val = {eng1_rx_data,   status_byte, 3'b000, rx_fifo_count};
+            default: miso_load_val = {readback_byte,  status_byte, 3'b000, rx_fifo_count};
+        endcase
+    end
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            cs_sync      <= 3'b111;
-            sclk_sync    <= 3'b000;
-            mosi_sync    <= 2'b00;
-            rx_shift     <= 24'd0;
-            tx_shift     <= 8'd0;
-            bit_cnt      <= 5'd0;
-            en           <= 1'b0;
-            clk_div      <= 16'd0;
-            shift_lsb    <= 1'b0;
-            side_pindirs <= 1'b0;
-            out_pin_sel  <= 3'd1;
-            in_pin_sel   <= 3'd3;
-            jmp_pin_sel  <= 3'd3;
-            imem_we      <= 1'b0;
-            imem_addr    <= 6'd0;
-            imem_wdata   <= 16'd0;
-            tx_load      <= 1'b0;
-            tx_data      <= 8'd0;
+            cs_sync           <= 3'b111;
+            sclk_sync         <= 3'b000;
+            mosi_sync         <= 2'b00;
+            rx_shift          <= 24'd0;
+            tx_shift          <= 24'd0;
+            bit_cnt           <= 5'd0;
+            rx_pop_armed      <= 1'b0;
+            en                <= 1'b0;
+            clk_div           <= 16'd0;
+            shift_lsb         <= 1'b0;
+            side_pindirs      <= 1'b0;
+            out_pin_sel       <= 3'd1;
+            in_pin_sel        <= 3'd3;
+            jmp_pin_sel       <= 3'd3;
+            sync_bypass       <= 1'b0;
+            resync_mode       <= 2'b00;
+            resync_div_reload <= 16'd0;
+            imem_bank         <= 1'b0;
+            auto_push_en      <= 1'b0;
+            auto_pull_en      <= 1'b0;
+            cnt_reset         <= 1'b0;
+            jmp_page_init     <= 2'd0;
+            crc_skip_bytes    <= 5'd0;
+            crc_auto_en       <= 1'b0;
+            crc_append_cnt_m1 <= 2'd0;
+            crc_auto_reset    <= 1'b0;
+            eng1_en           <= 1'b0;
+            eng1_shift_lsb    <= 1'b0;
+            eng1_start_pc     <= 8'd128;
+            eng1_out_pin_sel  <= 3'd4;
+            eng1_in_pin_sel   <= 3'd5;
+            eng1_jmp_pin_sel  <= 3'd5;
+            eng1_side_pin_sel <= 3'd6;
+            eng1_reset        <= 1'b0;
+            eng1_clk_div      <= 16'd0;
+            eng1_pin_mask     <= 8'h00;
+            eng1_tx_load      <= 1'b0;
+            eng1_tx_data      <= 8'd0;
+            line_mode         <= 2'b00;
+            coder_inv         <= 1'b0;
+            diff_tx_en        <= 1'b0;
+            bit_stuff_en      <= 1'b0;
+            stuff_thresh      <= 3'd6;
+            coder_reset       <= 1'b0;
+            nrzi_init         <= 1'b0;
+            crc_tx_en         <= 1'b0;
+            crc_rx_en         <= 1'b0;
+            crc_init_strobe   <= 1'b0;
+            crc_init_ones     <= 1'b0;
+            crc_xorout        <= 1'b0;
+            crc_poly          <= 32'd0;
+            crc_width_m1      <= 5'd15;
+            crc_lsb_first     <= 1'b0;
+            crc_en            <= 1'b0;
+            crc_host_step     <= 1'b0;
+            crc_host_step_val <= 1'b0;
+            read_mode         <= 3'b000;
+            imem_we           <= 1'b0;
+            imem_addr         <= 8'd0;
+            imem_wdata        <= 16'd0;
+            tx_load           <= 1'b0;
+            tx_data           <= 8'd0;
+            tx_fifo_push      <= 1'b0;
+            tx_fifo_wdata     <= 8'd0;
+            rx_fifo_pop       <= 1'b0;
+            tx_fifo_clear     <= 1'b0;
+            rx_fifo_clear     <= 1'b0;
+            irq_sw_clr        <= 1'b0;
+            irq_en_rx_ne      <= 1'b0;
+            irq_en_tx_empty   <= 1'b0;
+            irq_en_sw         <= 1'b0;
+            irq_en_ovf        <= 1'b0;
         end else begin
             // Default single-cycle strobes low
-            imem_we <= 1'b0;
-            tx_load <= 1'b0;
+            imem_we         <= 1'b0;
+            tx_load         <= 1'b0;
+            tx_fifo_push    <= 1'b0;
+            rx_fifo_pop     <= 1'b0;
+            tx_fifo_clear   <= 1'b0;
+            rx_fifo_clear   <= 1'b0;
+            irq_sw_clr      <= 1'b0;
+            coder_reset     <= 1'b0;
+            cnt_reset       <= 1'b0;
+            crc_auto_reset  <= 1'b0;
+            eng1_reset      <= 1'b0;
+            eng1_tx_load    <= 1'b0;
+            crc_init_strobe <= 1'b0;
+            crc_host_step   <= 1'b0;
 
             // Synchronize SPI inputs
             cs_sync   <= {cs_sync[1:0], spi_cs_n};
@@ -80,35 +262,112 @@ module host_spi_loader (
             mosi_sync <= {mosi_sync[0], spi_mosi};
 
             if (cs_falling) begin
-                bit_cnt  <= 5'd0;
-                tx_shift <= rx_data;
+                bit_cnt      <= 5'd0;
+                // Only arm 0x86 pop when MISO shifts out the RX FIFO head byte (read_mode == 3'b000)
+                rx_pop_armed <= (read_mode == 3'b000) && ~rx_fifo_empty;
+                tx_shift     <= miso_load_val;
             end else if (cs_active) begin
                 if (sclk_rise) begin
                     rx_shift <= {rx_shift[22:0], mosi_bit};
                     if (bit_cnt == 5'd23) begin
                         bit_cnt <= 5'd0;
-                        // Execute 24-bit command: {frame_cmd[7:0], frame_data[15:0]}
-                        // Unmapped commands (e.g. 0xFF) are NOPs and safely clock out rx_data on MISO.
-                        if (frame_cmd[7:6] == 2'b00) begin
-                            // 0x00..0x3F: Write IMEM
+                        // 0x00..0x7F: Write shared 256x16 IMEM at {imem_bank, frame_cmd[6:0]}
+                        if (frame_cmd[7] == 1'b0) begin
                             imem_we    <= 1'b1;
-                            imem_addr  <= frame_cmd[5:0];
+                            imem_addr  <= {imem_bank, frame_cmd[6:0]};
                             imem_wdata <= frame_data;
-                        end else if (frame_cmd == 8'h80) begin
-                            // 0x80: CTRL register
-                            en           <= frame_data[0];
-                            shift_lsb    <= frame_data[1];
-                            side_pindirs <= frame_data[2];
-                            out_pin_sel  <= frame_data[5:3];
-                            in_pin_sel   <= frame_data[8:6];
-                            jmp_pin_sel  <= frame_data[11:9];
-                        end else if (frame_cmd == 8'h81) begin
-                            // 0x81: CLK_DIV register
-                            clk_div <= frame_data;
-                        end else if (frame_cmd == 8'h82) begin
-                            // 0x82: Load TX_DATA
-                            tx_load <= 1'b1;
-                            tx_data <= frame_data[7:0];
+                        end else begin
+                            case (frame_cmd)
+                                8'h80: begin
+                                    en           <= frame_data[0];
+                                    shift_lsb    <= frame_data[1];
+                                    side_pindirs <= frame_data[2];
+                                    out_pin_sel  <= frame_data[5:3];
+                                    in_pin_sel   <= frame_data[8:6];
+                                    jmp_pin_sel  <= frame_data[11:9];
+                                    sync_bypass  <= frame_data[12];
+                                    resync_mode  <= frame_data[14:13];
+                                end
+                                8'h81: clk_div <= frame_data;
+                                8'h82: begin
+                                    tx_load <= 1'b1;
+                                    tx_data <= frame_data[7:0];
+                                end
+                                8'h83: begin
+                                    tx_fifo_push  <= 1'b1;
+                                    tx_fifo_wdata <= frame_data[7:0];
+                                end
+                                8'h84: begin
+                                    tx_fifo_clear   <= frame_data[0];
+                                    rx_fifo_clear   <= frame_data[1];
+                                    irq_sw_clr      <= frame_data[2];
+                                    irq_en_rx_ne    <= frame_data[3];
+                                    irq_en_tx_empty <= frame_data[4];
+                                    irq_en_sw       <= frame_data[5];
+                                    irq_en_ovf      <= frame_data[6];
+                                end
+                                8'h85: resync_div_reload <= frame_data;
+                                8'h86: begin
+                                    if (rx_pop_armed) begin
+                                        rx_fifo_pop <= 1'b1;
+                                    end
+                                end
+                                8'h87: begin
+                                    line_mode       <= frame_data[1:0];
+                                    coder_inv       <= frame_data[2];
+                                    diff_tx_en      <= frame_data[3];
+                                    bit_stuff_en    <= frame_data[4];
+                                    stuff_thresh    <= frame_data[7:5];
+                                    coder_reset     <= frame_data[8];
+                                    nrzi_init       <= frame_data[9];
+                                    crc_tx_en       <= frame_data[10];
+                                    crc_rx_en       <= frame_data[11];
+                                    crc_init_strobe <= frame_data[12];
+                                    crc_init_ones   <= frame_data[13];
+                                    crc_xorout      <= frame_data[14];
+                                end
+                                8'h88: crc_poly[15:0]  <= frame_data;
+                                8'h89: crc_poly[31:16] <= frame_data;
+                                8'h8A: begin
+                                    crc_width_m1      <= frame_data[4:0];
+                                    crc_lsb_first     <= frame_data[5];
+                                    crc_en            <= frame_data[6];
+                                    crc_host_step     <= frame_data[7];
+                                    crc_host_step_val <= frame_data[8];
+                                    read_mode         <= frame_data[13:11];
+                                end
+                                8'h8B: begin
+                                    imem_bank      <= frame_data[0];
+                                    auto_push_en   <= frame_data[1];
+                                    auto_pull_en   <= frame_data[2];
+                                    cnt_reset      <= frame_data[3];
+                                    jmp_page_init  <= frame_data[5:4];
+                                    eng1_en        <= frame_data[6];
+                                    eng1_shift_lsb <= frame_data[7];
+                                    eng1_start_pc  <= frame_data[15:8];
+                                end
+                                8'h8C: begin
+                                    eng1_out_pin_sel  <= frame_data[2:0];
+                                    eng1_in_pin_sel   <= frame_data[5:3];
+                                    eng1_jmp_pin_sel  <= frame_data[8:6];
+                                    eng1_side_pin_sel <= frame_data[11:9];
+                                    eng1_reset        <= frame_data[13];
+                                end
+                                8'h8D: eng1_clk_div <= frame_data;
+                                8'h8E: begin
+                                    eng1_pin_mask <= frame_data[7:0];
+                                    eng1_tx_data  <= frame_data[15:8];
+                                    eng1_tx_load  <= 1'b1;
+                                end
+                                8'h8F: begin
+                                    // 0x8F: Gapless CRC header-skip & auto-append config
+                                    crc_skip_bytes    <= frame_data[4:0];
+                                    crc_auto_en       <= frame_data[5];
+                                    crc_append_cnt_m1 <= frame_data[7:6];
+                                    crc_auto_reset    <= frame_data[8];
+                                end
+                                default: ;
+                            endcase
                         end
                     end else begin
                         bit_cnt <= bit_cnt + 5'd1;
@@ -116,7 +375,7 @@ module host_spi_loader (
                 end
 
                 if (sclk_fall) begin
-                    tx_shift <= {tx_shift[6:0], 1'b0};
+                    tx_shift <= {tx_shift[22:0], 1'b0};
                 end
             end
         end
