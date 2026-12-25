@@ -1,5 +1,4 @@
 `default_nettype none
-`timescale 1ns / 1ps
 
 // Compact secondary protocol engine sharing proto_engine's 256x16 instruction memory.
 // Intended for concurrent tasks (e.g., 10BASE-T NLP keepalives, second UART/SPI channel).
@@ -201,5 +200,8 @@ module aux_engine (
             end
         end
     end
+
+    // Reserved register for future JMP Y--
+    wire _unused = &{reg_y, 1'b0};
 
 endmodule

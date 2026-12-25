@@ -1,5 +1,4 @@
 `default_nettype none
-`timescale 1ns / 1ps
 
 module proto_engine (
     input  wire        clk,
@@ -166,6 +165,7 @@ module proto_engine (
     reg tx_line_bit;
     always @(*) begin
         case (line_mode)
+            MODE_NRZ:   tx_line_bit = tx_payload_bit;
             MODE_NRZI:  tx_line_bit = tx_nrzi_next;
             MODE_MANCH: tx_line_bit = tx_manch_bit;
             default:    tx_line_bit = tx_payload_bit;
@@ -181,6 +181,7 @@ module proto_engine (
     reg rx_dec_bit;
     always @(*) begin
         case (line_mode)
+            MODE_NRZ:   rx_dec_bit = cur_in_pin;
             MODE_NRZI:  rx_dec_bit = rx_nrzi_bit;
             MODE_MANCH: rx_dec_bit = rx_manch_bit;
             default:    rx_dec_bit = cur_in_pin;
@@ -563,5 +564,8 @@ module proto_engine (
             end
         end
     end
+
+    // Reserved/unused bits kept for readability and future JMP Y--
+    wire _unused = &{crc_next_out_in[31:8], reg_y, 1'b0};
 
 endmodule

@@ -33,10 +33,14 @@
 
   "//": "======== IHP SRAM macro (RM_IHPSG13_1P_256x16_c2_bm_bist) ========",
 
-  "//": "Insert Project.ExtendPowerStripes (librelane_plugin_sram_pdn.py) after OpenROAD.GeneratePDN.",
+  "//": "Insert Project.ExtendPowerStripes after OpenROAD.GeneratePDN, and bracket OpenROAD.IRDropReport with Project.SramPsmView/Restore (see librelane_plugin_sram_psm.py).",
   "meta": {
     "flow": "Classic",
-    "substituting_steps": { "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes" }
+    "substituting_steps": {
+      "+OpenROAD.GeneratePDN": "Project.ExtendPowerStripes",
+      "+OpenROAD.STAPostPNR": "Project.SramPsmView",
+      "+OpenROAD.IRDropReport": "Project.SramPsmRestore"
+    }
   },
 
   "//": "Macro views straight from the PDK (sg13cmos5l_sram links to sg13g2_sram).",

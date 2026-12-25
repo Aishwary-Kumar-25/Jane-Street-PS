@@ -125,7 +125,7 @@ module host_spi_loader (
     wire sclk_fall  = sclk_sync[2] & ~sclk_sync[1];
     wire mosi_bit   = mosi_sync[1];
 
-    reg [23:0] rx_shift;
+    reg [22:0] rx_shift;
     reg [23:0] tx_shift;
     reg [4:0]  bit_cnt;
     reg        rx_pop_armed; // Prevents 0x86 from popping unseen bytes or mid-frame pushes
@@ -170,7 +170,7 @@ module host_spi_loader (
             cs_sync           <= 3'b111;
             sclk_sync         <= 3'b000;
             mosi_sync         <= 2'b00;
-            rx_shift          <= 24'd0;
+            rx_shift          <= 23'd0;
             tx_shift          <= 24'd0;
             bit_cnt           <= 5'd0;
             rx_pop_armed      <= 1'b0;
@@ -268,7 +268,7 @@ module host_spi_loader (
                 tx_shift     <= miso_load_val;
             end else if (cs_active) begin
                 if (sclk_rise) begin
-                    rx_shift <= {rx_shift[22:0], mosi_bit};
+                    rx_shift <= {rx_shift[21:0], mosi_bit};
                     if (bit_cnt == 5'd23) begin
                         bit_cnt <= 5'd0;
                         // 0x00..0x7F: Write shared 256x16 IMEM at {imem_bank, frame_cmd[6:0]}

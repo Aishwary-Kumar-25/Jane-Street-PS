@@ -444,6 +444,6 @@ module tt_um_electronics_club_iitk (
     assign uo_out[7:2] = 6'b000000;
 
     // Prevent unused-signal lint warnings in Tiny Tapeout precheck
-    wire _unused = &{ena, ui_in[7:3], tx_fifo_count, 1'b0};
+    wire _unused = &{ena, ui_in[7:3], tx_fifo_count, imem_bank, 1'b0};
 
 endmodule
