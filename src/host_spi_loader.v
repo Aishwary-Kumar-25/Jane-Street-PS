@@ -62,9 +62,11 @@ module host_spi_loader (
     output reg         crc_rx_en,
     input  wire        line_err,
 
-    // Configurable CRC engine control (cmds 0x87..0x8A)
+    // Configurable CRC engine control (cmds 0x87..0x8A, 0x90..0x92)
     output reg         crc_init_strobe,
     output reg         crc_init_ones,
+    output reg         crc_use_seed,
+    output reg  [31:0] crc_seed,
     output reg         crc_xorout,
     output reg  [31:0] crc_poly,
     output reg  [4:0]  crc_width_m1,
@@ -73,6 +75,21 @@ module host_spi_loader (
     output reg         crc_host_step,
     output reg         crc_host_step_val,
     input  wire [31:0] crc_out,
+
+    // BLE 7-bit data whitening LFSR config (cmd 0x92)
+    output reg  [6:0]  whiten_seed,
+    output reg         whiten_tx_en,
+    output reg         whiten_rx_en,
+    output reg         whiten_reset,
+    output reg         whiten_auto_skip,
+
+    // Programmable 1..32-bit RX sync-word / Access-Address correlator (cmds 0x93..0x95)
+    output reg  [31:0] rx_sync_word,
+    output reg  [4:0]  rx_sync_len_m1,
+    output reg         rx_sync_en,
+    output reg         rx_sync_reset,
+    output reg         rx_sync_auto_arm,
+    input  wire        rx_sync_locked,
 
     // Shared 256x16 instruction memory write port
     output reg         imem_we,
@@ -97,7 +114,7 @@ module host_spi_loader (
     input  wire        tx_fifo_full,
     input  wire        rx_fifo_empty,
     input  wire        rx_fifo_full,
-    input  wire [4:0]  rx_fifo_count,
+    input  wire [7:0]  rx_fifo_count,
     input  wire        tx_ovf,
     input  wire        rx_ovf,
     input  wire        irq_sw,
@@ -159,9 +176,9 @@ module host_spi_loader (
         case (read_mode)
             3'b001:  miso_load_val = {crc_out[15:0],  status_byte};
             3'b010:  miso_load_val = {crc_out[31:16], status_byte};
-            3'b011:  miso_load_val = {7'd0, line_err, status_byte, 3'b000, rx_fifo_count};
-            3'b100:  miso_load_val = {eng1_rx_data,   status_byte, 3'b000, rx_fifo_count};
-            default: miso_load_val = {readback_byte,  status_byte, 3'b000, rx_fifo_count};
+            3'b011:  miso_load_val = {6'd0, rx_sync_locked, line_err, status_byte, rx_fifo_count};
+            3'b100:  miso_load_val = {eng1_rx_data,   status_byte, rx_fifo_count};
+            default: miso_load_val = {readback_byte,  status_byte, rx_fifo_count};
         endcase
     end
 
@@ -216,6 +233,8 @@ module host_spi_loader (
             crc_rx_en         <= 1'b0;
             crc_init_strobe   <= 1'b0;
             crc_init_ones     <= 1'b0;
+            crc_use_seed      <= 1'b0;
+            crc_seed          <= 32'd0;
             crc_xorout        <= 1'b0;
             crc_poly          <= 32'd0;
             crc_width_m1      <= 5'd15;
@@ -223,6 +242,16 @@ module host_spi_loader (
             crc_en            <= 1'b0;
             crc_host_step     <= 1'b0;
             crc_host_step_val <= 1'b0;
+            whiten_seed       <= 7'd0;
+            whiten_tx_en      <= 1'b0;
+            whiten_rx_en      <= 1'b0;
+            whiten_reset      <= 1'b0;
+            whiten_auto_skip  <= 1'b0;
+            rx_sync_word      <= 32'd0;
+            rx_sync_len_m1    <= 5'd31;
+            rx_sync_en        <= 1'b0;
+            rx_sync_reset     <= 1'b0;
+            rx_sync_auto_arm  <= 1'b0;
             read_mode         <= 3'b000;
             imem_we           <= 1'b0;
             imem_addr         <= 8'd0;
@@ -251,6 +280,8 @@ module host_spi_loader (
             coder_reset     <= 1'b0;
             cnt_reset       <= 1'b0;
             crc_auto_reset  <= 1'b0;
+            whiten_reset    <= 1'b0;
+            rx_sync_reset   <= 1'b0;
             eng1_reset      <= 1'b0;
             eng1_tx_load    <= 1'b0;
             crc_init_strobe <= 1'b0;
@@ -365,6 +396,26 @@ module host_spi_loader (
                                     crc_auto_en       <= frame_data[5];
                                     crc_append_cnt_m1 <= frame_data[7:6];
                                     crc_auto_reset    <= frame_data[8];
+                                end
+                                8'h90: crc_seed[15:0]  <= frame_data;
+                                8'h91: crc_seed[31:16] <= frame_data;
+                                8'h92: begin
+                                    // 0x92: BLE 7-bit whitening (x^7+x^4+1) & custom CRC seed enable
+                                    whiten_seed      <= frame_data[6:0];
+                                    whiten_tx_en     <= frame_data[7];
+                                    whiten_rx_en     <= frame_data[8];
+                                    whiten_reset     <= frame_data[9];
+                                    crc_use_seed     <= frame_data[10];
+                                    whiten_auto_skip <= frame_data[11];
+                                end
+                                8'h93: rx_sync_word[15:0]  <= frame_data;
+                                8'h94: rx_sync_word[31:16] <= frame_data;
+                                8'h95: begin
+                                    // 0x95: RX sync-word / Access-Address correlator config
+                                    rx_sync_len_m1   <= frame_data[4:0];
+                                    rx_sync_en       <= frame_data[5];
+                                    rx_sync_reset    <= frame_data[6];
+                                    rx_sync_auto_arm <= frame_data[7];
                                 end
                                 default: ;
                             endcase

@@ -76,8 +76,25 @@ def cut(name, lef, gds, layer, spacing):
 
     ly = kdb.Layout()
     ly.read(gds)
-    cell = ly.cell(name) or ly.top_cell()
-    metal = kdb.Region(cell.begin_shapes_rec(ly.layer(*layer))).merged()
+    cell = ly.cell(name)
+    if cell is None:
+        raise ValueError(
+            "GDS %s has no cell named %r (refusing to fall back to top cell)"
+            % (gds, name)
+        )
+    layer_idx = ly.find_layer(*layer)
+    if layer_idx is None:
+        raise ValueError(
+            "GDS %s has no layer %d/%d (check SRAM_PSM_GDS_LAYER)"
+            % (gds, layer[0], layer[1])
+        )
+    raw_metal = kdb.Region(cell.begin_shapes_rec(layer_idx))
+    if raw_metal.is_empty():
+        raise ValueError(
+            "GDS %s cell %r layer %d/%d contains no shapes"
+            % (gds, name, layer[0], layer[1])
+        )
+    metal = raw_metal.merged()
     if abs(ly.dbu * DBU - 1) > 1e-9:
         metal = metal.transformed(kdb.ICplxTrans(ly.dbu * DBU))
 
@@ -102,6 +119,10 @@ def cut(name, lef, gds, layer, spacing):
 
     um2 = lambda r: r.area() / DBU / DBU
     return rects, {
+        "gds_cell": cell.name,
+        "gds_layer": "%d/%d" % (layer[0], layer[1]),
+        "metal_shapes": raw_metal.count(),
+        "metal_um2": round(um2(metal), 3),
         "before_um2": round(um2(obs), 3),
         "after_um2": round(um2(keep), 3),
         "removed_um2": round(um2(removed), 3),
@@ -165,10 +186,14 @@ class SramPsmView(OdbpyStep):
                 float(self.config["SRAM_PSM_SPACING"]),
             )
             info(
-                "%s: %s obstruction %.1f -> %.1f um2 (%d rects), %.6f um2 of the removed part on GDS metal"
+                "%s: %s (%s/%s: %d shapes, %.1f um2) obstruction %.1f -> %.1f um2 (%d rects), %.6f um2 of the removed part on GDS metal"
                 % (
                     name,
                     self.config["SRAM_PSM_LAYER"],
+                    figures[name]["gds_cell"],
+                    figures[name]["gds_layer"],
+                    figures[name]["metal_shapes"],
+                    figures[name]["metal_um2"],
                     figures[name]["before_um2"],
                     figures[name]["after_um2"],
                     figures[name]["rects"],

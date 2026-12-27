@@ -1,6 +1,5 @@
-; USB Low-Speed (1.5 Mbps @ 60 MHz simulation clock, clk_div = 39) DATA0 Packet TX
-; NOTE: info.yaml/config.json currently target 50 MHz (20 ns); 60 MHz is simulation-only
-;       until CLOCK_PERIOD=16.6 closes timing in gds.yaml.
+; USB Low-Speed (1.5 Mbps @ 60 MHz, clk_div = 39) DATA0 Packet TX
+; NOTE: Targets 60 MHz (CLOCK_PERIOD=16.6 ns in src/config.json; confirm closure in gds.yaml).
 ; uio[0] = D+, uio[1] = D- (differential pair via diff_tx_en=1)
 ; Host config:
 ;   CTRL (0x80): shift_lsb=1, out_pin_sel=0

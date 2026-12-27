@@ -28,6 +28,21 @@ module proto_engine (
     input  wire [1:0]  crc_append_cnt_m1, // Number of CRC bytes to append minus 1 (0..3 -> 1..4 bytes)
     input  wire        crc_auto_reset,    // Strobe: reload skip counter, clear append state
 
+    // BLE 7-bit data whitening LFSR config (cmd 0x92, x^7 + x^4 + 1)
+    input  wire [6:0]  whiten_seed,       // LFSR init seed (BLE: {1'b1, ch[5:0]})
+    input  wire        whiten_tx_en,      // Enable TX whitening (pre-line-coding, post-CRC)
+    input  wire        whiten_rx_en,      // Enable RX de-whitening (post-line-coding, pre-CRC/ISR)
+    input  wire        whiten_reset,      // Strobe: reload TX/RX whitening LFSRs from whiten_seed
+    input  wire        whiten_auto_skip,  // Gate TX whitening with crc_skip_bytes & stay on for CRC append
+
+    // Programmable 1..32-bit RX sync-word / Access-Address correlator (cmds 0x93..0x95)
+    input  wire [31:0] rx_sync_word,      // Target sync word / BLE Access Address
+    input  wire [4:0]  rx_sync_len_m1,    // Match length minus 1 (0..31 -> 1..32 bits)
+    input  wire        rx_sync_en,        // Hunt for sync word on OP_IN before capturing payload
+    input  wire        rx_sync_reset,     // Strobe: clear shift register and disarm rx_sync_locked
+    input  wire        rx_sync_auto_arm,  // On match: arm CRC (init+enable) & whitening & reset isr_bit_cnt
+    output reg         rx_sync_locked,    // High once sync word matched (cleared by rx_sync_reset)
+
     // Line coder & bit-stuffer configuration (cmd 0x87)
     input  wire [1:0]  line_mode,         // 00=NRZ/bypass, 01=NRZI, 10=Manchester
     input  wire        coder_inv,         // Polarity inversion for NRZI / Manchester
@@ -119,6 +134,11 @@ module proto_engine (
     reg       crc_appending;
     reg [1:0] crc_append_rem;
     reg [1:0] crc_append_idx;
+    reg [6:0]  whiten_tx_lfsr;
+    reg [6:0]  whiten_rx_lfsr;
+    reg        whiten_tx_active;
+    reg [31:0] rx_sync_sh;
+    reg [5:0]  rx_sync_bits;
 
     // 2-FF input synchronizer for external protocol pins (ASIC-safe CDC)
     reg [7:0]  uio_sync1;
@@ -147,20 +167,26 @@ module proto_engine (
     wire [2:0] eff_stuff_thresh = (stuff_thresh == 3'd0) ? 3'd6 : stuff_thresh;
 
     // Execution tick qualifier (resets and SRAM fetch readiness gate execution)
-    wire exec_tick  = en && instr_ready && !coder_reset && !cnt_reset && !crc_auto_reset && !resync_hit &&
+    wire exec_tick  = en && instr_ready && !coder_reset && !cnt_reset && !crc_auto_reset && !whiten_reset && !rx_sync_reset && !resync_hit &&
                       (div_cnt == 16'd0) && (delay_cnt == 3'd0);
     wire is_out_op  = exec_tick && (opcode == OP_OUT);
     wire is_in_op   = exec_tick && (opcode == OP_IN);
     wire is_push_op = exec_tick && (opcode == OP_FIFO) && (operand[7] == 1'b0);
     wire is_pull_op = exec_tick && (opcode == OP_FIFO) && (operand[7] == 1'b1);
 
+    // BLE 7-bit whitening LFSR steps (x^7 + x^4 + 1, LSB-first output bit [0])
+    wire [6:0] whiten_tx_next = {1'b0, whiten_tx_lfsr[6:1]} ^ (whiten_tx_lfsr[0] ? 7'h44 : 7'h00);
+    wire [6:0] whiten_rx_next = {1'b0, whiten_rx_lfsr[6:1]} ^ (whiten_rx_lfsr[0] ? 7'h44 : 7'h00);
+    wire       tx_whiten_bit  = (whiten_tx_en && whiten_tx_active) ? whiten_tx_lfsr[0] : 1'b0;
+    wire       tx_whitened    = out_bit ^ tx_whiten_bit;
+
     // TX bit-stuff / Manchester phase decoding
     wire tx_stuff_now   = (line_mode != MODE_MANCH) && bit_stuff_en && (ones_cnt_tx == eff_stuff_thresh);
-    wire tx_payload_bit = tx_stuff_now ? 1'b0 : out_bit;
+    wire tx_payload_bit = tx_stuff_now ? 1'b0 : tx_whitened;
     wire tx_nrzi_toggle = coder_inv ? tx_payload_bit : ~tx_payload_bit;
     wire tx_nrzi_next   = tx_nrzi_toggle ? ~nrzi_tx_state : nrzi_tx_state;
     // IEEE 802.3 Manchester (coder_inv=0): 1 => L->H, 0 => H->L
-    wire tx_manch_bit   = (manch_tx_phase == 1'b0) ? ~(out_bit ^ coder_inv) : (out_bit ^ coder_inv);
+    wire tx_manch_bit   = (manch_tx_phase == 1'b0) ? ~(tx_whitened ^ coder_inv) : (tx_whitened ^ coder_inv);
 
     reg tx_line_bit;
     always @(*) begin
@@ -173,26 +199,42 @@ module proto_engine (
     end
 
     // RX decode helpers
-    wire rx_nrzi_bit   = (cur_in_pin != nrzi_rx_prev) ? coder_inv : ~coder_inv;
-    wire rx_manch_err  = (manch_rx_first == cur_in_pin);
-    wire rx_manch_bit  = cur_in_pin ^ coder_inv; // L->H (01) => 1, H->L (10) => 0 when coder_inv=0
-    wire rx_stuff_now  = (line_mode != MODE_MANCH) && bit_stuff_en && (ones_cnt_rx == eff_stuff_thresh);
+    wire rx_sync_hunting   = rx_sync_en && !rx_sync_locked;
+    wire rx_nrzi_bit       = (cur_in_pin != nrzi_rx_prev) ? coder_inv : ~coder_inv;
+    wire rx_manch_err      = (manch_rx_first == cur_in_pin);
+    wire rx_manch_bit      = cur_in_pin ^ coder_inv; // L->H (01) => 1, H->L (10) => 0 when coder_inv=0
+    wire rx_stuff_now      = !rx_sync_hunting && (line_mode != MODE_MANCH) && bit_stuff_en &&
+                             (ones_cnt_rx == eff_stuff_thresh);
 
-    reg rx_dec_bit;
+    reg rx_line_dec_bit;
     always @(*) begin
         case (line_mode)
-            MODE_NRZ:   rx_dec_bit = cur_in_pin;
-            MODE_NRZI:  rx_dec_bit = rx_nrzi_bit;
-            MODE_MANCH: rx_dec_bit = rx_manch_bit;
-            default:    rx_dec_bit = cur_in_pin;
+            MODE_NRZ:   rx_line_dec_bit = cur_in_pin;
+            MODE_NRZI:  rx_line_dec_bit = rx_nrzi_bit;
+            MODE_MANCH: rx_line_dec_bit = rx_manch_bit;
+            default:    rx_line_dec_bit = cur_in_pin;
         endcase
     end
+    wire rx_whiten_en_eff  = whiten_rx_en && !rx_sync_hunting;
+    wire rx_whiten_bit     = rx_whiten_en_eff ? whiten_rx_lfsr[0] : 1'b0;
+    wire rx_dec_bit        = rx_line_dec_bit ^ rx_whiten_bit;
+
+    wire [31:0] rx_sync_mask     = (rx_sync_len_m1 == 5'd31)
+        ? 32'hFFFF_FFFF
+        : ((32'd1 << (rx_sync_len_m1 + 5'd1)) - 32'd1);
+    wire [31:0] next_rx_sync_sh  = shift_lsb ? {rx_line_dec_bit, rx_sync_sh[31:1]}
+                                             : {rx_sync_sh[30:0], rx_line_dec_bit};
+    wire [31:0] rx_sync_cand     = shift_lsb ? (next_rx_sync_sh >> (5'd31 - rx_sync_len_m1))
+                                             : (next_rx_sync_sh & rx_sync_mask);
+    wire        rx_sync_eq       = (rx_sync_cand == (rx_sync_word & rx_sync_mask));
 
     wire is_out_payload_bit = is_out_op && ((line_mode == MODE_MANCH) ? (manch_tx_phase == 1'b1) : !tx_stuff_now);
     wire is_in_payload_bit  = is_in_op  && ((line_mode == MODE_MANCH) ? (manch_rx_phase == 1'b1) : !rx_stuff_now);
+    wire rx_sync_match      = rx_sync_hunting && is_in_payload_bit &&
+                              (rx_sync_bits >= {1'b0, rx_sync_len_m1}) && rx_sync_eq;
 
     wire tx_crc_fire = crc_tx_en && crc_run_en && is_out_payload_bit;
-    wire rx_crc_fire = crc_rx_en && crc_run_en && is_in_payload_bit;
+    wire rx_crc_fire = crc_rx_en && crc_run_en && is_in_payload_bit && !rx_sync_hunting;
 
     wire crc_auto_init         = crc_auto_en && is_out_payload_bit && (osr_bit_cnt == 3'd7) && (crc_skip_rem == 5'd1);
     wire crc_auto_append_start = crc_auto_en && is_out_payload_bit && (osr_bit_cnt == 3'd7) &&
@@ -203,13 +245,14 @@ module proto_engine (
     assign crc_eng_bit_en  = tx_crc_fire | rx_crc_fire;
     assign crc_eng_bit_val = tx_crc_fire ? out_bit : rx_dec_bit;
     assign crc_eng_init    = (exec_tick && (opcode == OP_SET) &&
-                             (operand[7:5] == 3'b101) && (operand[2] == 1'b0) && operand[1]) || crc_auto_init;
+                             (operand[7:5] == 3'b101) && (operand[2] == 1'b0) && operand[1]) ||
+                             crc_auto_init || (rx_sync_match && rx_sync_auto_arm);
 
     // Auto-push / auto-pull qualifiers
     wire [7:0] next_isr       = shift_lsb ? {rx_dec_bit, isr[7:1]} : {isr[6:0], rx_dec_bit};
     wire       auto_pull_fire = auto_pull_en && !crc_appending && is_out_payload_bit &&
                                 (osr_bit_cnt == 3'd7) && !tx_fifo_empty && !tx_load;
-    wire       auto_push_fire = auto_push_en && is_in_payload_bit && (isr_bit_cnt == 3'd7);
+    wire       auto_push_fire = auto_push_en && is_in_payload_bit && !rx_sync_hunting && (isr_bit_cnt == 3'd7);
 
     // Combinational FIFO strobes (exact same-cycle update on back-to-back PUSH/PULL even at clk_div=0)
     // Skip pop if legacy host tx_load overrides OSR on the same cycle.
@@ -245,7 +288,13 @@ module proto_engine (
             crc_appending  <= 1'b0;
             crc_append_rem <= 2'd0;
             crc_append_idx <= 2'd0;
-            line_err       <= 1'b0;
+            whiten_tx_lfsr <= 7'd0;
+            whiten_rx_lfsr <= 7'd0;
+            whiten_tx_active <= 1'b0;
+            rx_sync_sh       <= 32'd0;
+            rx_sync_bits     <= 6'd0;
+            rx_sync_locked   <= 1'b0;
+            line_err         <= 1'b0;
             uio_sync1      <= 8'd0;
             uio_sync2      <= 8'd0;
             prev_in_pin    <= 1'b0;
@@ -281,7 +330,24 @@ module proto_engine (
                 crc_appending  <= 1'b0;
                 crc_append_rem <= 2'd0;
                 crc_append_idx <= 2'd0;
-                crc_run_en     <= (crc_skip_bytes == 5'd0);
+                if (crc_auto_en)
+                    crc_run_en <= (crc_skip_bytes == 5'd0);
+                if (whiten_auto_skip && crc_auto_en) begin
+                    whiten_tx_lfsr   <= whiten_seed;
+                    whiten_tx_active <= (crc_skip_bytes == 5'd0);
+                end
+            end
+
+            if (whiten_reset) begin
+                whiten_tx_lfsr   <= whiten_seed;
+                whiten_rx_lfsr   <= whiten_seed;
+                whiten_tx_active <= (whiten_auto_skip && crc_auto_en) ? (crc_skip_bytes == 5'd0) : 1'b1;
+            end
+
+            if (rx_sync_reset) begin
+                rx_sync_sh     <= 32'd0;
+                rx_sync_bits   <= 6'd0;
+                rx_sync_locked <= 1'b0;
             end
 
             if (irq_sw_clr) begin
@@ -293,7 +359,7 @@ module proto_engine (
                 osr_bit_cnt <= 3'd0;
             end
 
-            if (en && !coder_reset && !cnt_reset && !crc_auto_reset) begin
+            if (en && !coder_reset && !cnt_reset && !crc_auto_reset && !whiten_reset && !rx_sync_reset) begin
                 // Edge/phase resync resets the divider to align sampling with incoming edges
                 if (resync_hit) begin
                     div_cnt <= resync_div_reload;
@@ -380,17 +446,25 @@ module proto_engine (
                                         nrzi_tx_state <= tx_nrzi_next;
 
                                     if (line_mode != MODE_MANCH) begin
-                                        if (out_bit)
+                                        if (tx_whitened)
                                             ones_cnt_tx <= ones_cnt_tx + 3'd1;
                                         else
                                             ones_cnt_tx <= 3'd0;
                                     end
 
+                                    if (whiten_tx_en && whiten_tx_active)
+                                        whiten_tx_lfsr <= whiten_tx_next;
+
                                     // Gapless CRC skip counter update on byte boundaries
                                     if (crc_auto_en && (osr_bit_cnt == 3'd7) && (crc_skip_rem != 5'd0)) begin
                                         crc_skip_rem <= crc_skip_rem - 5'd1;
-                                        if (crc_skip_rem == 5'd1)
+                                        if (crc_skip_rem == 5'd1) begin
                                             crc_run_en <= 1'b1;
+                                            if (whiten_auto_skip) begin
+                                                whiten_tx_lfsr   <= whiten_seed;
+                                                whiten_tx_active <= 1'b1;
+                                            end
+                                        end
                                     end
 
                                     // Auto-append CRC / auto-pull on 8th payload bit, or normal OSR shift
@@ -449,47 +523,68 @@ module proto_engine (
                                     manch_rx_first <= cur_in_pin;
                                     manch_rx_phase <= 1'b1;
                                 end else if (line_mode != MODE_MANCH && rx_stuff_now) begin
-                                    // Strip expected stuffed 0 bit; flag error if non-zero
+                                    // Strip expected stuffed 0 bit; flag error if raw line bit is non-zero
                                     if (line_mode == MODE_NRZI)
                                         nrzi_rx_prev <= cur_in_pin;
                                     ones_cnt_rx <= 3'd0;
-                                    if (rx_dec_bit != 1'b0)
+                                    if (rx_line_dec_bit != 1'b0)
                                         line_err <= 1'b1;
                                 end else begin
                                     // Decoded payload bit completed
                                     if (line_mode == MODE_MANCH) begin
                                         manch_rx_phase <= 1'b0;
-                                        if (rx_manch_err)
+                                        if (rx_manch_err && !rx_sync_hunting)
                                             line_err <= 1'b1;
                                     end else begin
                                         if (line_mode == MODE_NRZI)
                                             nrzi_rx_prev <= cur_in_pin;
-                                        if (rx_dec_bit)
+                                        if (rx_sync_hunting)
+                                            ones_cnt_rx <= 3'd0;
+                                        else if (rx_line_dec_bit)
                                             ones_cnt_rx <= ones_cnt_rx + 3'd1;
                                         else
                                             ones_cnt_rx <= 3'd0;
                                     end
 
-                                    isr <= next_isr;
-                                    if (auto_push_fire)
-                                        isr_bit_cnt <= 3'd0;
-                                    else
-                                        isr_bit_cnt <= isr_bit_cnt + 3'd1;
+                                    if (rx_sync_hunting) begin
+                                        // Hunt for target sync word / Access Address without advancing PC or shifting ISR
+                                        rx_sync_sh <= next_rx_sync_sh;
+                                        if (rx_sync_bits != 6'd32)
+                                            rx_sync_bits <= rx_sync_bits + 6'd1;
+                                        if (rx_sync_match) begin
+                                            rx_sync_locked <= 1'b1;
+                                            ones_cnt_rx    <= 3'd0;
+                                            if (rx_sync_auto_arm) begin
+                                                isr_bit_cnt    <= 3'd0;
+                                                whiten_rx_lfsr <= whiten_seed;
+                                                crc_run_en     <= 1'b1;
+                                            end
+                                        end
+                                    end else begin
+                                        if (whiten_rx_en)
+                                            whiten_rx_lfsr <= whiten_rx_next;
 
-                                    // Bit-count repeat handling (operand[4:0] == 0 or 1 -> 1 bit)
-                                    if (rep_rem != 5'd0) begin
-                                        if (rep_rem == 5'd1) begin
-                                            rep_rem   <= 5'd0;
+                                        isr <= next_isr;
+                                        if (auto_push_fire)
+                                            isr_bit_cnt <= 3'd0;
+                                        else
+                                            isr_bit_cnt <= isr_bit_cnt + 3'd1;
+
+                                        // Bit-count repeat handling (operand[4:0] == 0 or 1 -> 1 bit)
+                                        if (rep_rem != 5'd0) begin
+                                            if (rep_rem == 5'd1) begin
+                                                rep_rem   <= 5'd0;
+                                                delay_cnt <= delay;
+                                                pc        <= pc + 8'd1;
+                                            end else begin
+                                                rep_rem <= rep_rem - 5'd1;
+                                            end
+                                        end else if (operand[4:0] > 5'd1) begin
+                                            rep_rem <= operand[4:0] - 5'd1;
+                                        end else begin
                                             delay_cnt <= delay;
                                             pc        <= pc + 8'd1;
-                                        end else begin
-                                            rep_rem <= rep_rem - 5'd1;
                                         end
-                                    end else if (operand[4:0] > 5'd1) begin
-                                        rep_rem <= operand[4:0] - 5'd1;
-                                    end else begin
-                                        delay_cnt <= delay;
-                                        pc        <= pc + 8'd1;
                                     end
                                 end
                             end

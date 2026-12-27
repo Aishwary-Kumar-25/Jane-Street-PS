@@ -7,7 +7,7 @@ module tt_um_electronics_club_iitk (
     output wire [7:0] uio_out,  // IOs: Output path
     output wire [7:0] uio_oe,   // IOs: Enable path (1=output, 0=input)
     input  wire       ena,      // Always 1 when the design is powered
-    input  wire       clk,      // 50 MHz nominal clock (60 MHz capable for USB LS / 10BASE-T)
+    input  wire       clk,      // 60 MHz nominal clock (exact USB LS 1.5 Mbps, 10BASE-T, BLE 1M)
     input  wire       rst_n     // Active-low reset
 );
 
@@ -74,6 +74,8 @@ module tt_um_electronics_club_iitk (
     // Configurable CRC engine wires
     wire        crc_init_strobe;
     wire        crc_init_ones;
+    wire        crc_use_seed;
+    wire [31:0] crc_seed;
     wire        crc_xorout;
     wire [31:0] crc_poly;
     wire [4:0]  crc_width_m1;
@@ -86,6 +88,21 @@ module tt_um_electronics_club_iitk (
     wire        crc_eng_init;
     wire [31:0] crc_out;
     wire [31:0] crc_next_out;
+
+    // BLE 7-bit data whitening LFSR wires
+    wire [6:0]  whiten_seed;
+    wire        whiten_tx_en;
+    wire        whiten_rx_en;
+    wire        whiten_reset;
+    wire        whiten_auto_skip;
+
+    // Programmable 1..32-bit RX sync-word / Access-Address correlator wires
+    wire [31:0] rx_sync_word;
+    wire [4:0]  rx_sync_len_m1;
+    wire        rx_sync_en;
+    wire        rx_sync_reset;
+    wire        rx_sync_auto_arm;
+    wire        rx_sync_locked;
 
     wire        crc_bit_en  = crc_host_step | crc_eng_bit_en;
     wire        crc_bit_val = crc_host_step ? crc_host_step_val : crc_eng_bit_val;
@@ -107,7 +124,7 @@ module tt_um_electronics_club_iitk (
     wire        tx_fifo_clear;
     wire        tx_fifo_empty;
     wire        tx_fifo_full;
-    wire [4:0]  tx_fifo_count;
+    wire [7:0]  tx_fifo_count;
     wire        tx_ovf;
 
     // RX FIFO (engine -> host)
@@ -118,7 +135,7 @@ module tt_um_electronics_club_iitk (
     wire        rx_fifo_clear;
     wire        rx_fifo_empty;
     wire        rx_fifo_full;
-    wire [4:0]  rx_fifo_count;
+    wire [7:0]  rx_fifo_count;
     wire        rx_ovf;
 
     wire        irq_sw;
@@ -177,6 +194,8 @@ module tt_um_electronics_club_iitk (
         .line_err          (line_err),
         .crc_init_strobe   (crc_init_strobe),
         .crc_init_ones     (crc_init_ones),
+        .crc_use_seed      (crc_use_seed),
+        .crc_seed          (crc_seed),
         .crc_xorout        (crc_xorout),
         .crc_poly          (crc_poly),
         .crc_width_m1      (crc_width_m1),
@@ -185,6 +204,17 @@ module tt_um_electronics_club_iitk (
         .crc_host_step     (crc_host_step),
         .crc_host_step_val (crc_host_step_val),
         .crc_out           (crc_out),
+        .whiten_seed       (whiten_seed),
+        .whiten_tx_en      (whiten_tx_en),
+        .whiten_rx_en      (whiten_rx_en),
+        .whiten_reset      (whiten_reset),
+        .whiten_auto_skip  (whiten_auto_skip),
+        .rx_sync_word      (rx_sync_word),
+        .rx_sync_len_m1    (rx_sync_len_m1),
+        .rx_sync_en        (rx_sync_en),
+        .rx_sync_reset     (rx_sync_reset),
+        .rx_sync_auto_arm  (rx_sync_auto_arm),
+        .rx_sync_locked    (rx_sync_locked),
         .imem_we           (imem_we),
         .imem_addr         (imem_addr),
         .imem_wdata        (imem_wdata),
@@ -215,6 +245,8 @@ module tt_um_electronics_club_iitk (
         .en          (crc_en),
         .init_strobe (crc_init_any),
         .init_ones   (crc_init_ones),
+        .use_seed    (crc_use_seed),
+        .seed        (crc_seed),
         .lsb_first   (crc_lsb_first),
         .xorout      (crc_xorout),
         .width_m1    (crc_width_m1),
@@ -227,8 +259,8 @@ module tt_um_electronics_club_iitk (
 
     sync_fifo #(
         .DATA_W (8),
-        .DEPTH  (16),
-        .ADDR_W (4)
+        .DEPTH  (128),
+        .ADDR_W (7)
     ) u_tx_fifo (
         .clk      (clk),
         .rst_n    (rst_n),
@@ -245,8 +277,8 @@ module tt_um_electronics_club_iitk (
 
     sync_fifo #(
         .DATA_W (8),
-        .DEPTH  (16),
-        .ADDR_W (4)
+        .DEPTH  (128),
+        .ADDR_W (7)
     ) u_rx_fifo (
         .clk      (clk),
         .rst_n    (rst_n),
@@ -376,6 +408,17 @@ module tt_um_electronics_club_iitk (
         .crc_auto_en       (crc_auto_en),
         .crc_append_cnt_m1 (crc_append_cnt_m1),
         .crc_auto_reset    (crc_auto_reset),
+        .whiten_seed       (whiten_seed),
+        .whiten_tx_en      (whiten_tx_en),
+        .whiten_rx_en      (whiten_rx_en),
+        .whiten_reset      (whiten_reset),
+        .whiten_auto_skip  (whiten_auto_skip),
+        .rx_sync_word      (rx_sync_word),
+        .rx_sync_len_m1    (rx_sync_len_m1),
+        .rx_sync_en        (rx_sync_en),
+        .rx_sync_reset     (rx_sync_reset),
+        .rx_sync_auto_arm  (rx_sync_auto_arm),
+        .rx_sync_locked    (rx_sync_locked),
         .line_mode         (line_mode),
         .coder_inv         (coder_inv),
         .diff_tx_en        (diff_tx_en),

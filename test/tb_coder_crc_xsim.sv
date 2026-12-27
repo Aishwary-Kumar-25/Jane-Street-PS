@@ -458,7 +458,7 @@ module tb_coder_crc_xsim;
         // Restore read_mode=000 -> 0x86 now pops 0x5E cleanly
         send_frame(8'h8A, 16'h006F);
         spi_xfer_24(8'h86, 16'h0000, rd_hi16, rd_st8);
-        if (rd_hi16[15:8] !== 8'h5E || dut.u_rx_fifo.count !== 5'd0)
+        if (rd_hi16[15:8] !== 8'h5E || dut.u_rx_fifo.count !== 8'd0)
             $fatal(1, "Expected 0x5E popped after restoring read_mode=000, got %02h count=%0d",
                    rd_hi16[15:8], dut.u_rx_fifo.count);
         $display("  [OK] Test 9: 0x86 blocked when read_mode != 000 (byte preserved)");

@@ -7,6 +7,7 @@
 //   Ethernet CRC-32: width_m1=31, lsb_first=1, init_ones=1, xorout=1, poly=32'hEDB8_8320
 //   SMBus CRC-8    : width_m1=7,  lsb_first=0, init_ones=0, xorout=0, poly=32'h0000_0007
 //   CAN CRC-15     : width_m1=14, lsb_first=0, init_ones=0, xorout=0, poly=32'h0000_4599
+//   BLE CRC-24     : width_m1=23, lsb_first=1, use_seed=1, seed=32'h00AA_AAAA, xorout=0, poly=32'h00DA_6000
 module crc_engine (
     input  wire        clk,
     input  wire        rst_n,
@@ -14,6 +15,8 @@ module crc_engine (
     input  wire        en,
     input  wire        init_strobe,
     input  wire        init_ones,
+    input  wire        use_seed,
+    input  wire [31:0] seed,
     input  wire        lsb_first,
     input  wire        xorout,
     input  wire [4:0]  width_m1,
@@ -32,7 +35,7 @@ module crc_engine (
         ? 32'hFFFF_FFFF
         : ((32'd1 << (width_m1 + 5'd1)) - 32'd1);
 
-    wire [31:0] init_val = (init_ones ? 32'hFFFF_FFFF : 32'h0000_0000) & width_mask;
+    wire [31:0] init_val = (use_seed ? seed : (init_ones ? 32'hFFFF_FFFF : 32'h0000_0000)) & width_mask;
 
     // Reflected (LSB-first) step: shifts right, taps bit 0
     wire        fb_lsb   = crc_reg[0] ^ bit_in;

@@ -1,8 +1,7 @@
-; 10BASE-T Ethernet (10 Mbps IEEE 802.3 Manchester @ 60 MHz simulation clock, clk_div = 2)
-; NOTE: info.yaml/config.json currently target 50 MHz (20 ns); 60 MHz is simulation-only
-;       until CLOCK_PERIOD=16.6 closes timing in gds.yaml.
-; NOTE: This demo transmits a short 6-byte sample body + 4-byte FCS (to fit in one preload
-;       of the 16-byte TX FIFO), NOT a full 64-byte minimum IEEE 802.3 MAC frame.
+; 10BASE-T Ethernet (10 Mbps IEEE 802.3 Manchester @ 60 MHz, clk_div = 2)
+; NOTE: Targets 60 MHz (CLOCK_PERIOD=16.6 ns in src/config.json; confirm closure in gds.yaml).
+; NOTE: Short 6-byte sample body + 4-byte FCS demo (kept for tb_usb_eth_xsim.sv); see
+;       programs/eth_64b_tx.asm for an exact 64-byte minimum IEEE 802.3 MAC frame (60B body + 4B FCS).
 ; uio[0] = TX+, uio[1] = TX- (differential pair via diff_tx_en=1)
 ; Host config:
 ;   CTRL (0x80): shift_lsb=1, out_pin_sel=0
