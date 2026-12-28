@@ -109,7 +109,7 @@ module tb_v04_xsim;
         send_frame(8'h81, 16'h0000); // clk_div = 0
         send_frame(8'h80, 16'h06C9); // en = 1
         repeat (20) @(posedge clk);
-        if (dut.u_engine.pc !== 8'hC6 || dut.u_engine.reg_x !== 8'h1A)
+        if (dut.u_engine.pc !== 10'h0C6 || dut.u_engine.reg_x !== 8'h1A)
             $fatal(1, "Cross-page JMP failed: pc=%02h reg_x=%02h", dut.u_engine.pc, dut.u_engine.reg_x);
         $display("  [OK] Test 1: 256x16 IMEM bank + SET PAGE + cross-page JMP (pc=0x%02h, X=0x%02h)",
                  dut.u_engine.pc, dut.u_engine.reg_x);
@@ -174,7 +174,7 @@ module tb_v04_xsim;
             end
         join
         repeat (10) @(posedge clk);
-        if (dut.u_rx_fifo.count !== 5'd2)
+        if (dut.u_rx_fifo.count !== 12'd2)
             $fatal(1, "Auto-push expected rx_fifo count=2, got %0d", dut.u_rx_fifo.count);
         spi_xfer_24(8'h86, 16'h0000, miso_b, st_b, cnt_b);
         if (miso_b !== 8'h69)
@@ -206,7 +206,7 @@ module tb_v04_xsim;
         send_frame(8'h8E, 16'hC310); // Engine 1 OSR=0xC3, eng1_pin_mask=8'h10 (owns uio[4] only)
 
         // Prove reset loaded upper bank address BEFORE enabling
-        if (dut.u_aux_engine.pc !== 8'h80 || dut.u_aux_engine.jmp_page !== 2'd2)
+        if (dut.u_aux_engine.pc !== 10'h080 || dut.u_aux_engine.jmp_page !== 4'd2)
             $fatal(1, "Engine 1 failed to reset to upper bank 0x80 (pc=%02h, jmp_page=%0d)",
                    dut.u_aux_engine.pc, dut.u_aux_engine.jmp_page);
 
@@ -236,7 +236,7 @@ module tb_v04_xsim;
                              dut.u_aux_engine.div_cnt == 16'd0 &&
                              dut.u_aux_engine.delay_cnt == 3'd0 && dut.u_aux_engine.instr[15:13] == 3'b011))
                         @(posedge clk);
-                    if (dut.u_aux_engine.pc !== 8'h81)
+                    if (dut.u_aux_engine.pc !== 10'h081)
                         $fatal(1, "Engine 1 did not execute OUT 8 from upper bank 0x81 (pc=%02h)",
                                dut.u_aux_engine.pc);
                     #1;
@@ -251,7 +251,7 @@ module tb_v04_xsim;
             $fatal(1, "Dual-engine mismatch: e0=%02h (exp 55), e1=%02h (exp C3)", e0_bits, e1_bits);
 
         repeat (8) @(posedge clk);
-        if (dut.u_aux_engine.pc !== 8'h82 || dut.u_aux_engine.jmp_page !== 2'd2)
+        if (dut.u_aux_engine.pc !== 10'h082 || dut.u_aux_engine.jmp_page !== 4'd2)
             $fatal(1, "Engine 1 did not halt in upper bank 0x82 (pc=%02h, jmp_page=%0d)",
                    dut.u_aux_engine.pc, dut.u_aux_engine.jmp_page);
 
@@ -265,7 +265,7 @@ module tb_v04_xsim;
         release dut.rx_fifo_wdata;
         send_frame(8'h8A, 16'h2000); // read_mode = 100
         send_frame(8'h86, 16'h0000); // MUST NOT pop 0x99
-        if (dut.u_rx_fifo.count !== 5'd1)
+        if (dut.u_rx_fifo.count !== 12'd1)
             $fatal(1, "0x86 popped rx_fifo while read_mode=100");
         $display("  [OK] Test 4: Dual-engine upper-bank verified (e0=0x%02h oe[1]=1, e1=0x%02h pc1=0x%02h oe[4]=1) + read_mode=100 guard",
                  e0_bits, e1_bits, dut.u_aux_engine.pc);
@@ -280,17 +280,17 @@ module tb_v04_xsim;
         send_frame(8'h80, 16'h06CB); // en = 1
         repeat (3) @(posedge clk);
         @(negedge clk);
-        force dut.u_engine.pc = 8'd0;
+        force dut.u_engine.pc = 10'd0;
         force dut.u_engine.cnt_reset = 1'b1;
-        force dut.u_engine.jmp_page_init = 2'b10;
+        force dut.u_engine.jmp_page_init = 4'b0010;
         @(posedge clk);
         #1;
         release dut.u_engine.pc;
         release dut.u_engine.cnt_reset;
         release dut.u_engine.jmp_page_init;
         if (dut.u_engine.rep_rem !== 5'd0 || dut.u_engine.osr_bit_cnt !== 3'd0 ||
-            dut.u_engine.isr_bit_cnt !== 3'd0 || dut.u_engine.jmp_page !== 2'b10 ||
-            dut.u_engine.pc !== 8'd0)
+            dut.u_engine.isr_bit_cnt !== 3'd0 || dut.u_engine.jmp_page !== 4'b0010 ||
+            dut.u_engine.pc !== 10'd0)
             $fatal(1, "cnt_reset priority failed");
         $display("  [OK] Test 5: cnt_reset strict priority over active OUT 8");
 

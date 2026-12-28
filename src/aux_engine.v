@@ -1,13 +1,13 @@
 `default_nettype none
 
-// Compact secondary protocol engine sharing proto_engine's 256x16 instruction memory.
+// Compact secondary protocol engine sharing proto_engine's 1024x16 instruction memory.
 // Intended for concurrent tasks (e.g., 10BASE-T NLP keepalives, second UART/SPI channel).
 module aux_engine (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        en,
     input  wire        eng_reset,
-    input  wire [7:0]  start_pc,
+    input  wire [9:0]  start_pc,
     input  wire [15:0] clk_div,
     input  wire        shift_lsb,
     input  wire [2:0]  out_pin_sel,
@@ -18,7 +18,7 @@ module aux_engine (
     input  wire [7:0]  tx_data,
 
     // Shared instruction memory read port (from external IHP SRAM macro)
-    output reg  [7:0]  pc,
+    output reg  [9:0]  pc,
     input  wire [15:0] instr,
     input  wire        instr_ready,
 
@@ -34,11 +34,12 @@ module aux_engine (
     localparam [2:0] OP_IN   = 3'b010;
     localparam [2:0] OP_OUT  = 3'b011;
     localparam [2:0] OP_SET  = 3'b101;
+    localparam [2:0] OP_JMPY = 3'b110;
 
     reg [15:0] div_cnt;
     reg [2:0]  delay_cnt;
     reg [4:0]  rep_rem;
-    reg [1:0]  jmp_page;
+    reg [3:0]  jmp_page;
     reg [7:0]  reg_x;
     reg [7:0]  reg_y;
     reg [7:0]  osr;
@@ -55,11 +56,11 @@ module aux_engine (
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pc        <= 8'd0;
+            pc        <= 10'd0;
             div_cnt   <= 16'd0;
             delay_cnt <= 3'd0;
             rep_rem   <= 5'd0;
-            jmp_page  <= 2'd0;
+            jmp_page  <= 4'd0;
             reg_x     <= 8'd0;
             reg_y     <= 8'd0;
             osr       <= 8'd0;
@@ -71,7 +72,7 @@ module aux_engine (
             div_cnt   <= 16'd0;
             delay_cnt <= 3'd0;
             rep_rem   <= 5'd0;
-            jmp_page  <= start_pc[7:6];
+            jmp_page  <= start_pc[9:6];
             reg_x     <= 8'd0;
             reg_y     <= 8'd0;
             osr       <= tx_load ? tx_data : 8'd0;
@@ -100,19 +101,19 @@ module aux_engine (
                             OP_WAIT: begin
                                 if (pin_in[operand[2:0]] == operand[7]) begin
                                     delay_cnt <= delay;
-                                    pc        <= pc + 8'd1;
+                                    pc        <= pc + 10'd1;
                                 end
                             end
 
                             OP_SET: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1;
+                                pc        <= pc + 10'd1;
                                 case (operand[7:5])
                                     3'b000: reg_x        <= {3'b000, operand[4:0]};
                                     3'b001: reg_y        <= {3'b000, operand[4:0]};
                                     3'b010: uio_out[4:0] <= operand[4:0];
                                     3'b011: uio_oe[4:0]  <= operand[4:0];
-                                    3'b100: jmp_page     <= operand[1:0];
+                                    3'b100: jmp_page     <= operand[3:0];
                                     default: ;
                                 endcase
                             end
@@ -134,7 +135,7 @@ module aux_engine (
                                     if (rep_rem == 5'd1) begin
                                         rep_rem   <= 5'd0;
                                         delay_cnt <= delay;
-                                        pc        <= pc + 8'd1;
+                                        pc        <= pc + 10'd1;
                                     end else begin
                                         rep_rem <= rep_rem - 5'd1;
                                     end
@@ -142,7 +143,7 @@ module aux_engine (
                                     rep_rem <= operand[4:0] - 5'd1;
                                 end else begin
                                     delay_cnt <= delay;
-                                    pc        <= pc + 8'd1;
+                                    pc        <= pc + 10'd1;
                                 end
                             end
 
@@ -156,7 +157,7 @@ module aux_engine (
                                     if (rep_rem == 5'd1) begin
                                         rep_rem   <= 5'd0;
                                         delay_cnt <= delay;
-                                        pc        <= pc + 8'd1;
+                                        pc        <= pc + 10'd1;
                                     end else begin
                                         rep_rem <= rep_rem - 5'd1;
                                     end
@@ -164,13 +165,13 @@ module aux_engine (
                                     rep_rem <= operand[4:0] - 5'd1;
                                 end else begin
                                     delay_cnt <= delay;
-                                    pc        <= pc + 8'd1;
+                                    pc        <= pc + 10'd1;
                                 end
                             end
 
                             OP_JMP: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1;
+                                pc        <= pc + 10'd1;
                                 case (operand[7:6])
                                     2'b00: pc <= {jmp_page, operand[5:0]};
                                     2'b01: begin
@@ -190,9 +191,18 @@ module aux_engine (
                                 endcase
                             end
 
+                            OP_JMPY: begin
+                                delay_cnt <= delay;
+                                pc        <= pc + 10'd1;
+                                if (operand[7:6] == 2'b00 && reg_y != 8'd0) begin
+                                    reg_y <= reg_y - 8'd1;
+                                    pc    <= {jmp_page, operand[5:0]};
+                                end
+                            end
+
                             default: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1;
+                                pc        <= pc + 10'd1;
                             end
                         endcase
                     end
@@ -200,8 +210,5 @@ module aux_engine (
             end
         end
     end
-
-    // Reserved register for future JMP Y--
-    wire _unused = &{reg_y, 1'b0};
 
 endmodule

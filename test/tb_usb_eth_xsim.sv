@@ -200,7 +200,7 @@ module tb_usb_eth_xsim;
             end
             begin
                 // Capture ALL NRZI symbols until PC=10 (SE0 EOP) with ZERO gaps allowed!
-                while (dut.u_engine.pc < 8'd10) begin
+                while (dut.u_engine.pc < 10'd10) begin
                     @(posedge clk);
                     if (dut.u_engine.is_out_op) begin
                         #1;
@@ -216,14 +216,14 @@ module tb_usb_eth_xsim;
                     end
                 end
                 // Wait for SE0 instruction (PC=10) to actually execute (PC becomes 11)
-                wait (dut.u_engine.pc == 8'd11);
+                wait (dut.u_engine.pc == 10'd11);
                 #1;
                 t_usb_cur = $realtime;
                 if ((t_usb_cur - t_usb_prev) < 666.0 || (t_usb_cur - t_usb_prev) > 667.5)
                     $fatal(1, "USB LS CRC->SE0 timing error: dt=%0f ns", t_usb_cur - t_usb_prev);
                 if (uio_out[1:0] !== 2'b00 || uio_oe[1:0] !== 2'b11) eop_err = 1'b1;
                 else se0_seen = 1'b1;
-                wait (dut.u_engine.pc == 8'd12);
+                wait (dut.u_engine.pc == 10'd12);
                 #1;
                 if (uio_out[1:0] !== 2'b10) eop_err = 1'b1;
                 else j_after_eop = 1'b1;
@@ -316,7 +316,7 @@ module tb_usb_eth_xsim;
         send_frame(8'h8C, 16'h2004); // eng1_reset = 1 (pc1 <= 0x80, jmp_page <= 2)
         send_frame(8'h8E, 16'h0010); // eng1_pin_mask = 0x10 (owns uio[4])
 
-        if (dut.u_aux_engine.pc !== 8'h80 || dut.u_aux_engine.jmp_page !== 2'd2)
+        if (dut.u_aux_engine.pc !== 10'h080 || dut.u_aux_engine.jmp_page !== 4'd2)
             $fatal(1, "Engine 1 failed to reset to upper bank 0x80 (pc1=%02h, jmp_pg=%0d)",
                    dut.u_aux_engine.pc, dut.u_aux_engine.jmp_page);
 
@@ -345,7 +345,7 @@ module tb_usb_eth_xsim;
                     if (uio_out[1] !== ~uio_out[0] || uio_oe[1:0] !== 2'b11)
                         $fatal(1, "10BASE-T diff/OE error at half-bit %0d: out=%02b oe=%02b",
                                eth_hb_cnt, uio_out[1:0], uio_oe[1:0]);
-                    if (dut.u_aux_engine.pc >= 8'h80 && dut.u_aux_engine.pc <= 8'h83)
+                    if (dut.u_aux_engine.pc >= 10'h080 && dut.u_aux_engine.pc <= 10'h083)
                         e1_upper_seen = 1'b1;
                     if (uio_oe[4] === 1'b1) begin
                         nlp_oe_seen = 1'b1;

@@ -391,7 +391,7 @@ module tb_ble_eth64_xsim;
             send_frame(8'h83, {8'h00, eth_tx_bytes[i]});
 
         // Verify TX FIFO holds 68 bytes cleanly without full/overflow
-        if (dut.u_tx_fifo.count !== 8'd68 || dut.u_tx_fifo.overflow !== 1'b0)
+        if (dut.u_tx_fifo.count !== 12'd68 || dut.u_tx_fifo.overflow !== 1'b0)
             $fatal(1, "Expected TX FIFO count=68 ovf=0, got count=%0d ovf=%b",
                    dut.u_tx_fifo.count, dut.u_tx_fifo.overflow);
 

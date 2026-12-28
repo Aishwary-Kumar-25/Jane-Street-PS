@@ -31,7 +31,7 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
-  "//": "======== IHP SRAM macro (RM_IHPSG13_1P_256x16_c2_bm_bist) ========",
+  "//": "======== IHP SRAM macros (1x 1024x16 IMEM + 2x 512x32 2KB TX/RX + 1x 512x16 trace) ========",
 
   "//": "Insert Project.ExtendPowerStripes after OpenROAD.GeneratePDN, and bracket OpenROAD.IRDropReport with Project.SramPsmView/Restore (see librelane_plugin_sram_psm.py).",
   "meta": {
@@ -44,26 +44,57 @@
   },
 
   "//": "Macro views straight from the PDK (sg13cmos5l_sram links to sg13g2_sram).",
-  "//": "Bottom-left FS placement puts the macro's power columns under the PDN stripes below.",
+  "//": "Left: 1024x16 IMEM (FS) and 512x16 trace (N) with 174 um channel. Right: 512x32 TX (FS) and RX (N) with 319 um channel.",
   "MACROS": {
-    "RM_IHPSG13_1P_256x16_c2_bm_bist": {
+    "RM_IHPSG13_1P_1024x16_c2_bm_bist": {
       "instances": {
-        "sram": { "location": [3.36, 3.78], "orientation": "FS" }
+        "sram_imem": { "location": [3.36, 3.78], "orientation": "FS" }
       },
-      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_256x16_c2_bm_bist.gds"],
-      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_256x16_c2_bm_bist.lef"],
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_1024x16_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_1024x16_c2_bm_bist.lef"],
       "lib": {
-        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_typ_1p20V_25C.lib"],
-        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_fast_1p32V_m55C.lib"],
-        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_256x16_c2_bm_bist_slow_1p08V_125C.lib"]
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_1024x16_c2_bm_bist_slow_1p08V_125C.lib"]
+      }
+    },
+    "RM_IHPSG13_1P_512x16_c2_bm_bist": {
+      "instances": {
+        "sram_trace": { "location": [3.36, 514.08], "orientation": "N" }
+      },
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x16_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
+      "lib": {
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x16_c2_bm_bist_slow_1p08V_125C.lib"]
+      }
+    },
+    "RM_IHPSG13_1P_512x32_c2_bm_bist": {
+      "instances": {
+        "sram_tx": { "location": [1295.96, 3.78], "orientation": "FS" },
+        "sram_rx": { "location": [1295.96, 514.08], "orientation": "N" }
+      },
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x32_c2_bm_bist.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x32_c2_bm_bist.lef"],
+      "lib": {
+        "*_typ_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x32_c2_bm_bist_typ_1p20V_25C.lib"],
+        "*_fast_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x32_c2_bm_bist_fast_1p32V_m55C.lib"],
+        "*_slow_*": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_512x32_c2_bm_bist_slow_1p08V_125C.lib"]
       }
     }
   },
 
-  "//": "The SRAM has two supply rails (VDD!, VDDARRAY!) and one ground rail (VSS!).",
+  "//": "Each SRAM has two supply rails (VDD!, VDDARRAY!) and one ground rail (VSS!).",
   "PDN_MACRO_CONNECTIONS": [
-    "sram VPWR VGND VDD! VSS!",
-    "sram VPWR VGND VDDARRAY! VSS!"
+    "sram_imem VPWR VGND VDD! VSS!",
+    "sram_imem VPWR VGND VDDARRAY! VSS!",
+    "sram_trace VPWR VGND VDD! VSS!",
+    "sram_trace VPWR VGND VDDARRAY! VSS!",
+    "sram_tx VPWR VGND VDD! VSS!",
+    "sram_tx VPWR VGND VDDARRAY! VSS!",
+    "sram_rx VPWR VGND VDD! VSS!",
+    "sram_rx VPWR VGND VDDARRAY! VSS!"
   ],
 
   "//": "PDN: Skip connecting the SRAM by pdngen; it is powered by ExtendPowerStripes instead.",

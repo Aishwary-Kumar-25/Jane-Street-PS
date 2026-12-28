@@ -9,7 +9,6 @@ import re
 import sys
 
 # Implemented opcodes (bits [15:13])
-# Reserved/unimplemented in current RTL: MOV (0b110)
 OPCODES = {
     "JMP":  0b000,
     "WAIT": 0b001,
@@ -21,6 +20,7 @@ OPCODES = {
     "IRQ":  0b111,
     "NOP":  0b111,
 }
+OP_JMPY = 0b110  # Extended branch opcode emitted by JMP Y-- / !SE0 / SE0
 
 # SET destinations (operand[7:5])
 SET_DST = {
@@ -34,12 +34,19 @@ SET_DST = {
     "CRC":     0b101,
 }
 
-# JMP conditions (operand[7:6])
+# JMP conditions (operand[7:6]) for OP_JMP (0b000)
 JMP_COND = {
     "ALWAYS": 0b00,
     "X--":    0b01,
     "!PIN":   0b10,
     "PIN":    0b11,
+}
+
+# Extended JMP conditions (operand[7:6]) for OP_JMPY (0b110)
+JMPY_COND = {
+    "Y--":  0b00,
+    "!SE0": 0b01,
+    "SE0":  0b10,
 }
 
 def parse_int(token: str) -> int:
@@ -68,8 +75,8 @@ def assemble(lines):
             if len(parts) != 2:
                 raise ValueError(f"Line {lineno}: .org expects 1 address argument")
             new_addr = parse_int(parts[1])
-            if not (0 <= new_addr <= 255):
-                raise ValueError(f"Line {lineno}: .org address out of range (0..255): {new_addr}")
+            if not (0 <= new_addr <= 1023):
+                raise ValueError(f"Line {lineno}: .org address out of range (0..1023): {new_addr}")
             cur_addr = new_addr
             continue
 
@@ -84,15 +91,15 @@ def assemble(lines):
             if not line:
                 continue
 
-        if cur_addr > 255:
-            raise ValueError(f"Line {lineno}: Program exceeds 256-word instruction memory")
+        if cur_addr > 1023:
+            raise ValueError(f"Line {lineno}: Program exceeds 1024-word instruction memory")
         instructions.append((lineno, cur_addr, line))
         if cur_addr + 1 > max_addr:
             max_addr = cur_addr + 1
         cur_addr += 1
 
     # Pass 2: Encode each instruction into 16 bits with page-aware JMP checking
-    # Note: Tracks active jmp_page updated by SET PAGE, <0..3> (and initialized to 0).
+    # Note: Tracks active jmp_page updated by SET PAGE, <0..15> (and initialized to 0).
     machine_map = {}
     active_page = 0
     for lineno, addr, line in instructions:
@@ -138,8 +145,8 @@ def assemble(lines):
             if not (0 <= imm5 <= 31):
                 raise ValueError(f"Line {lineno}: SET imm5 out of range (0..31): {imm5}")
             if dst_name == "PAGE":
-                if not (0 <= imm5 <= 3):
-                    raise ValueError(f"Line {lineno}: SET PAGE out of range (0..3): {imm5}")
+                if not (0 <= imm5 <= 15):
+                    raise ValueError(f"Line {lineno}: SET PAGE out of range (0..15): {imm5}")
                 active_page = imm5
             operand = (SET_DST[dst_name] << 5) | imm5
 
@@ -190,9 +197,13 @@ def assemble(lines):
                 target_tok = args[0]
             elif len(args) == 2:
                 cond_name = args[0].upper()
-                if cond_name not in JMP_COND:
+                if cond_name in JMP_COND:
+                    cond = JMP_COND[cond_name]
+                elif cond_name in JMPY_COND:
+                    opcode = OP_JMPY
+                    cond = JMPY_COND[cond_name]
+                else:
                     raise ValueError(f"Line {lineno}: Unknown JMP condition '{args[0]}'")
-                cond = JMP_COND[cond_name]
                 target_tok = args[1]
             else:
                 raise ValueError(f"Line {lineno}: JMP expects 1 or 2 args")
@@ -209,8 +220,8 @@ def assemble(lines):
                 target = target_addr & 0x3F
             else:
                 target_addr = parse_int(target_tok)
-                if not (0 <= target_addr <= 255):
-                    raise ValueError(f"Line {lineno}: JMP target out of range (0..255): {target_addr}")
+                if not (0 <= target_addr <= 1023):
+                    raise ValueError(f"Line {lineno}: JMP target out of range (0..1023): {target_addr}")
                 if target_addr > 63:
                     target_page = target_addr >> 6
                     if target_page != active_page:
@@ -224,12 +235,28 @@ def assemble(lines):
             operand = (cond << 6) | target
 
         elif mnemonic == "WAIT":
-            # WAIT <pol 0|1>, <pin_idx 0..7>
-            if len(args) != 2:
-                raise ValueError(f"Line {lineno}: WAIT expects 2 args (pol, pin_idx)")
-            pol = parse_int(args[0]) & 0x1
-            idx = parse_int(args[1]) & 0x7
-            operand = (pol << 7) | idx
+            # WAIT SE0 | WAIT !SE0 | WAIT <pol 0|1>, SE0 | WAIT <pol 0|1>, <pin_idx 0..7>
+            if len(args) == 1:
+                tok = args[0].upper()
+                if tok == "SE0":
+                    operand = (1 << 7) | (1 << 6)
+                elif tok == "!SE0":
+                    operand = (0 << 7) | (1 << 6)
+                else:
+                    raise ValueError(f"Line {lineno}: WAIT with 1 arg expects SE0 or !SE0, got '{args[0]}'")
+            elif len(args) == 2:
+                pol = parse_int(args[0])
+                if pol not in (0, 1):
+                    raise ValueError(f"Line {lineno}: WAIT polarity must be 0 or 1, got {pol}")
+                if args[1].upper() == "SE0":
+                    operand = (pol << 7) | (1 << 6)
+                else:
+                    idx = parse_int(args[1])
+                    if not (0 <= idx <= 7):
+                        raise ValueError(f"Line {lineno}: WAIT pin index out of range (0..7): {idx}")
+                    operand = (pol << 7) | idx
+            else:
+                raise ValueError(f"Line {lineno}: WAIT expects 1 (SE0/!SE0) or 2 args (pol, pin_idx/SE0)")
 
         elif mnemonic in ("PUSH", "PULL"):
             is_pull = 1 if mnemonic == "PULL" else 0

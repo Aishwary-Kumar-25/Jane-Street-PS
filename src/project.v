@@ -23,11 +23,11 @@ module tt_um_electronics_club_iitk (
     wire [15:0] resync_div_reload;
 
     // Extended engine config & IMEM banking
-    wire        imem_bank;
+    wire [2:0]  imem_bank;
     wire        auto_push_en;
     wire        auto_pull_en;
     wire        cnt_reset;
-    wire [1:0]  jmp_page_init;
+    wire [3:0]  jmp_page_init;
     wire [4:0]  crc_skip_bytes;
     wire        crc_auto_en;
     wire [1:0]  crc_append_cnt_m1;
@@ -36,7 +36,7 @@ module tt_um_electronics_club_iitk (
     // Auxiliary Engine 1 config & I/O
     wire        eng1_en;
     wire        eng1_shift_lsb;
-    wire [7:0]  eng1_start_pc;
+    wire [9:0]  eng1_start_pc;
     wire [2:0]  eng1_out_pin_sel;
     wire [2:0]  eng1_in_pin_sel;
     wire [2:0]  eng1_jmp_pin_sel;
@@ -47,10 +47,10 @@ module tt_um_electronics_club_iitk (
     wire        eng1_tx_load;
     wire [7:0]  eng1_tx_data;
     wire [7:0]  eng1_rx_data;
-    wire [7:0]  e0_pc;
+    wire [9:0]  e0_pc;
     wire [15:0] e0_instr;
     wire        e0_instr_ready;
-    wire [7:0]  aux_pc;
+    wire [9:0]  aux_pc;
     wire [15:0] aux_instr;
     wire        e1_instr_ready;
     wire [7:0]  pin_in_sync;
@@ -96,6 +96,51 @@ module tt_um_electronics_club_iitk (
     wire        whiten_reset;
     wire        whiten_auto_skip;
 
+    // Extended protocol primitives (cmd 0x97)
+    wire        stuff_bidir;
+    wire        glitch_filter_en;
+
+    // On-chip 512x16 trace buffer / logic analyzer (cmds 0x98..0x99)
+    wire        trace_arm;
+    wire        trace_stop;
+    wire [2:0]  trace_trig_mode;
+    wire [2:0]  trace_trig_pin_sel;
+    wire [7:0]  trace_div;
+    wire        trace_rd_req;
+    wire [8:0]  trace_rd_addr;
+    wire [15:0] trace_rdata;
+    wire        trace_armed;
+    wire        trace_done;
+    wire [9:0]  trace_waddr;
+    wire        tr_sram_men, tr_sram_wen, tr_sram_ren;
+    wire [8:0]  tr_sram_addr;
+    wire [15:0] tr_sram_din, tr_sram_bm, tr_sram_dout;
+
+    // Internal loopback crossbar (cmd 0x9A)
+    wire        loop_e0_to_e0;
+    wire        loop_e0_to_e1;
+    wire        loop_e1_to_e0;
+    wire [7:0]  loop_pin_mask;
+
+    // Telemetry & single-step debug control (cmd 0x9B)
+    wire        dbg_step;
+    wire        dbg_halt;
+    wire        dbg_cnt_clear;
+    wire [2:0]  dbg_mux_sel;
+    wire [7:0]  dbg_reg_x;
+    wire [7:0]  dbg_reg_y;
+    wire [7:0]  dbg_osr;
+    wire [3:0]  dbg_jmp_page;
+    wire        dbg_se0;
+    wire        tx_byte_done;
+    wire        rx_byte_done;
+
+    reg [15:0]  tx_byte_cnt;
+    reg [15:0]  rx_byte_cnt;
+    reg [7:0]   err_cnt;
+    reg         prev_line_err;
+    reg [15:0]  dbg_word;
+
     // Programmable 1..32-bit RX sync-word / Access-Address correlator wires
     wire [31:0] rx_sync_word;
     wire [4:0]  rx_sync_len_m1;
@@ -109,34 +154,42 @@ module tt_um_electronics_club_iitk (
     wire        crc_init_any = crc_init_strobe | crc_eng_init;
 
     wire        imem_we;
-    wire [7:0]  imem_addr;
+    wire [9:0]  imem_addr;
     wire [15:0] imem_wdata;
 
     wire        tx_load;
     wire [7:0]  tx_data;
     wire [7:0]  rx_data;
 
-    // TX FIFO (host -> engine)
+    // 2 KB SRAM-backed TX FIFO (host -> engine)
     wire        tx_fifo_push;
     wire [7:0]  tx_fifo_wdata;
     wire        tx_fifo_pop;
     wire [7:0]  tx_fifo_rdata;
+    wire        tx_fifo_ready;
     wire        tx_fifo_clear;
     wire        tx_fifo_empty;
     wire        tx_fifo_full;
-    wire [7:0]  tx_fifo_count;
+    wire [11:0] tx_fifo_count;
     wire        tx_ovf;
+    wire        tx_sram_men, tx_sram_wen, tx_sram_ren;
+    wire [8:0]  tx_sram_addr;
+    wire [31:0] tx_sram_din, tx_sram_bm, tx_sram_dout;
 
-    // RX FIFO (engine -> host)
+    // 2 KB SRAM-backed RX FIFO (engine -> host)
     wire        rx_fifo_push;
     wire [7:0]  rx_fifo_wdata;
     wire        rx_fifo_pop;
     wire [7:0]  rx_fifo_rdata;
+    wire        rx_fifo_ready;
     wire        rx_fifo_clear;
     wire        rx_fifo_empty;
     wire        rx_fifo_full;
-    wire [7:0]  rx_fifo_count;
+    wire [11:0] rx_fifo_count;
     wire        rx_ovf;
+    wire        rx_sram_men, rx_sram_wen, rx_sram_ren;
+    wire [8:0]  rx_sram_addr;
+    wire [31:0] rx_sram_din, rx_sram_bm, rx_sram_dout;
 
     wire        irq_sw;
     wire        irq_sw_clr;
@@ -209,6 +262,25 @@ module tt_um_electronics_club_iitk (
         .whiten_rx_en      (whiten_rx_en),
         .whiten_reset      (whiten_reset),
         .whiten_auto_skip  (whiten_auto_skip),
+        .stuff_bidir       (stuff_bidir),
+        .glitch_filter_en  (glitch_filter_en),
+        .trace_arm         (trace_arm),
+        .trace_stop        (trace_stop),
+        .trace_trig_mode   (trace_trig_mode),
+        .trace_trig_pin_sel(trace_trig_pin_sel),
+        .trace_div         (trace_div),
+        .trace_rd_req      (trace_rd_req),
+        .trace_rd_addr     (trace_rd_addr),
+        .trace_rdata       (trace_rdata),
+        .loop_e0_to_e0     (loop_e0_to_e0),
+        .loop_e0_to_e1     (loop_e0_to_e1),
+        .loop_e1_to_e0     (loop_e1_to_e0),
+        .loop_pin_mask     (loop_pin_mask),
+        .dbg_step          (dbg_step),
+        .dbg_halt          (dbg_halt),
+        .dbg_cnt_clear     (dbg_cnt_clear),
+        .dbg_mux_sel       (dbg_mux_sel),
+        .dbg_word          (dbg_word),
         .rx_sync_word      (rx_sync_word),
         .rx_sync_len_m1    (rx_sync_len_m1),
         .rx_sync_en        (rx_sync_en),
@@ -229,6 +301,7 @@ module tt_um_electronics_club_iitk (
         .rx_fifo_clear     (rx_fifo_clear),
         .tx_fifo_empty     (tx_fifo_empty),
         .tx_fifo_full      (tx_fifo_full),
+        .tx_fifo_count     (tx_fifo_count),
         .rx_fifo_empty     (rx_fifo_empty),
         .rx_fifo_full      (rx_fifo_full),
         .rx_fifo_count     (rx_fifo_count),
@@ -257,55 +330,104 @@ module tt_um_electronics_club_iitk (
         .crc_next_out(crc_next_out)
     );
 
-    sync_fifo #(
-        .DATA_W (8),
-        .DEPTH  (128),
-        .ADDR_W (7)
-    ) u_tx_fifo (
-        .clk      (clk),
-        .rst_n    (rst_n),
-        .clear    (tx_fifo_clear),
-        .wr_en    (tx_fifo_push),
-        .wr_data  (tx_fifo_wdata),
-        .rd_en    (tx_fifo_pop),
-        .rd_data  (tx_fifo_rdata),
-        .full     (tx_fifo_full),
-        .empty    (tx_fifo_empty),
-        .count    (tx_fifo_count),
-        .overflow (tx_ovf)
+    sram_fifo_2k u_tx_fifo (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .clear     (tx_fifo_clear),
+        .wr_en     (tx_fifo_push),
+        .wr_data   (tx_fifo_wdata),
+        .rd_en     (tx_fifo_pop),
+        .rd_data   (tx_fifo_rdata),
+        .rd_ready  (tx_fifo_ready),
+        .full      (tx_fifo_full),
+        .empty     (tx_fifo_empty),
+        .count     (tx_fifo_count),
+        .overflow  (tx_ovf),
+        .sram_men  (tx_sram_men),
+        .sram_wen  (tx_sram_wen),
+        .sram_ren  (tx_sram_ren),
+        .sram_addr (tx_sram_addr),
+        .sram_din  (tx_sram_din),
+        .sram_bm   (tx_sram_bm),
+        .sram_dout (tx_sram_dout)
     );
 
-    sync_fifo #(
-        .DATA_W (8),
-        .DEPTH  (128),
-        .ADDR_W (7)
-    ) u_rx_fifo (
-        .clk      (clk),
-        .rst_n    (rst_n),
-        .clear    (rx_fifo_clear),
-        .wr_en    (rx_fifo_push),
-        .wr_data  (rx_fifo_wdata),
-        .rd_en    (rx_fifo_pop),
-        .rd_data  (rx_fifo_rdata),
-        .full     (rx_fifo_full),
-        .empty    (rx_fifo_empty),
-        .count    (rx_fifo_count),
-        .overflow (rx_ovf)
+    sram_fifo_2k u_rx_fifo (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .clear     (rx_fifo_clear),
+        .wr_en     (rx_fifo_push),
+        .wr_data   (rx_fifo_wdata),
+        .rd_en     (rx_fifo_pop),
+        .rd_data   (rx_fifo_rdata),
+        .rd_ready  (rx_fifo_ready),
+        .full      (rx_fifo_full),
+        .empty     (rx_fifo_empty),
+        .count     (rx_fifo_count),
+        .overflow  (rx_ovf),
+        .sram_men  (rx_sram_men),
+        .sram_wen  (rx_sram_wen),
+        .sram_ren  (rx_sram_ren),
+        .sram_addr (rx_sram_addr),
+        .sram_din  (rx_sram_din),
+        .sram_bm   (rx_sram_bm),
+        .sram_dout (rx_sram_dout)
+    );
+
+    // Instance names "sram_tx" and "sram_rx" match MACROS and PDN_MACRO_CONNECTIONS in src/config.json
+    RM_IHPSG13_1P_512x32_c2_bm_bist sram_tx (
+        .A_CLK      (clk),
+        .A_MEN      (tx_sram_men),
+        .A_WEN      (tx_sram_wen),
+        .A_REN      (tx_sram_ren),
+        .A_ADDR     (tx_sram_addr),
+        .A_DIN      (tx_sram_din),
+        .A_DLY      (1'b1),
+        .A_DOUT     (tx_sram_dout),
+        .A_BM       (tx_sram_bm),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(9'd0),
+        .A_BIST_DIN (32'd0),
+        .A_BIST_BM  (32'd0)
+    );
+
+    RM_IHPSG13_1P_512x32_c2_bm_bist sram_rx (
+        .A_CLK      (clk),
+        .A_MEN      (rx_sram_men),
+        .A_WEN      (rx_sram_wen),
+        .A_REN      (rx_sram_ren),
+        .A_ADDR     (rx_sram_addr),
+        .A_DIN      (rx_sram_din),
+        .A_DLY      (1'b1),
+        .A_DOUT     (rx_sram_dout),
+        .A_BM       (rx_sram_bm),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(9'd0),
+        .A_BIST_DIN (32'd0),
+        .A_BIST_BM  (32'd0)
     );
 
     // --------------------------------------------------------
-    // Shared 256x16 IHP SRAM Macro + 1-cycle Read Arbiter
+    // Shared 1024x16 IHP SRAM Macro + 1-cycle Read Arbiter
     // --------------------------------------------------------
     reg        sram_rsp_valid;
     reg        sram_rsp_for_aux;
-    reg [7:0]  sram_rsp_addr;
+    reg [9:0]  sram_rsp_addr;
 
     reg        e0_instr_valid;
-    reg [7:0]  e0_fetched_pc;
+    reg [9:0]  e0_fetched_pc;
     reg [15:0] e0_instr_q;
 
     reg        e1_instr_valid;
-    reg [7:0]  e1_fetched_pc;
+    reg [9:0]  e1_fetched_pc;
     reg [15:0] e1_instr_q;
 
     wire [15:0] sram_dout;
@@ -327,18 +449,18 @@ module tt_um_electronics_club_iitk (
     wire       sram_rd_e1 = !imem_we && !e0_need_fetch && e1_need_fetch;
     wire       sram_men   = sram_we | sram_rd_e0 | sram_rd_e1;
     wire       sram_ren   = !sram_we && (sram_rd_e0 | sram_rd_e1);
-    wire [7:0] sram_addr  = sram_we ? imem_addr : (sram_rd_e0 ? e0_pc : aux_pc);
+    wire [9:0] sram_addr  = sram_we ? imem_addr : (sram_rd_e0 ? e0_pc : aux_pc);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             sram_rsp_valid   <= 1'b0;
             sram_rsp_for_aux <= 1'b0;
-            sram_rsp_addr    <= 8'd0;
+            sram_rsp_addr    <= 10'd0;
             e0_instr_valid   <= 1'b0;
-            e0_fetched_pc    <= 8'd0;
+            e0_fetched_pc    <= 10'd0;
             e0_instr_q       <= 16'd0;
             e1_instr_valid   <= 1'b0;
-            e1_fetched_pc    <= 8'd0;
+            e1_fetched_pc    <= 10'd0;
             e1_instr_q       <= 16'd0;
         end else if (imem_we) begin
             // Invalidate cached instructions on host write
@@ -366,8 +488,8 @@ module tt_um_electronics_club_iitk (
         end
     end
 
-    // Instance name "sram" matches MACROS and PDN_MACRO_CONNECTIONS in src/config.json
-    RM_IHPSG13_1P_256x16_c2_bm_bist sram (
+    // Instance name "sram_imem" matches MACROS and PDN_MACRO_CONNECTIONS in src/config.json
+    RM_IHPSG13_1P_1024x16_c2_bm_bist sram_imem (
         .A_CLK      (clk),
         .A_MEN      (sram_men),
         .A_WEN      (sram_we),
@@ -382,15 +504,113 @@ module tt_um_electronics_club_iitk (
         .A_BIST_MEN (1'b0),
         .A_BIST_WEN (1'b0),
         .A_BIST_REN (1'b0),
-        .A_BIST_ADDR(8'd0),
+        .A_BIST_ADDR(10'd0),
         .A_BIST_DIN (16'd0),
         .A_BIST_BM  (16'd0)
     );
 
+    // Internal loopback crossbar (zero external wires required when enabled via cmd 0x9A)
+    wire [7:0] e0_loop_src = (loop_e1_to_e0 && loop_e0_to_e0)
+        ? ((eng1_uio_out & eng1_pin_mask) | (eng0_uio_out & ~eng1_pin_mask))
+        : (loop_e1_to_e0 ? eng1_uio_out : eng0_uio_out);
+    wire [7:0] e0_uio_in = ((loop_e0_to_e0 | loop_e1_to_e0) ? (e0_loop_src & loop_pin_mask) : 8'd0) |
+                           (uio_in & ~((loop_e0_to_e0 | loop_e1_to_e0) ? loop_pin_mask : 8'd0));
+    wire [7:0] e1_pin_in = (loop_e0_to_e1 ? (eng0_uio_out & loop_pin_mask) : 8'd0) |
+                           (pin_in_sync & ~(loop_e0_to_e1 ? loop_pin_mask : 8'd0));
+
+    // Instance name "sram_trace" matches MACROS and PDN_MACRO_CONNECTIONS in src/config.json
+    trace_buffer u_trace (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .arm           (trace_arm),
+        .stop          (trace_stop),
+        .trig_mode     (trace_trig_mode),
+        .trig_pin_sel  (trace_trig_pin_sel),
+        .trace_div     (trace_div),
+        .rd_req        (trace_rd_req),
+        .rd_addr       (trace_rd_addr),
+        .trace_rdata   (trace_rdata),
+        .sample_data   ({e0_uio_in, uio_out}),
+        .trig_pins     (e0_uio_in),
+        .rx_sync_locked(rx_sync_locked),
+        .line_err      (line_err),
+        .irq_sw        (irq_sw),
+        .trace_armed   (trace_armed),
+        .trace_done    (trace_done),
+        .trace_waddr   (trace_waddr),
+        .sram_men      (tr_sram_men),
+        .sram_wen      (tr_sram_wen),
+        .sram_ren      (tr_sram_ren),
+        .sram_addr     (tr_sram_addr),
+        .sram_din      (tr_sram_din),
+        .sram_bm       (tr_sram_bm),
+        .sram_dout     (tr_sram_dout)
+    );
+
+    RM_IHPSG13_1P_512x16_c2_bm_bist sram_trace (
+        .A_CLK      (clk),
+        .A_MEN      (tr_sram_men),
+        .A_WEN      (tr_sram_wen),
+        .A_REN      (tr_sram_ren),
+        .A_ADDR     (tr_sram_addr),
+        .A_DIN      (tr_sram_din),
+        .A_DLY      (1'b1),
+        .A_DOUT     (tr_sram_dout),
+        .A_BM       (tr_sram_bm),
+        .A_BIST_CLK (1'b0),
+        .A_BIST_EN  (1'b0),
+        .A_BIST_MEN (1'b0),
+        .A_BIST_WEN (1'b0),
+        .A_BIST_REN (1'b0),
+        .A_BIST_ADDR(9'd0),
+        .A_BIST_DIN (16'd0),
+        .A_BIST_BM  (16'd0)
+    );
+
+    // Telemetry counters & mux (cmd 0x9B)
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            tx_byte_cnt   <= 16'd0;
+            rx_byte_cnt   <= 16'd0;
+            err_cnt       <= 8'd0;
+            prev_line_err <= 1'b0;
+        end else begin
+            prev_line_err <= line_err;
+            if (dbg_cnt_clear) begin
+                tx_byte_cnt <= 16'd0;
+                rx_byte_cnt <= 16'd0;
+                err_cnt     <= 8'd0;
+            end else begin
+                if (tx_byte_done)
+                    tx_byte_cnt <= tx_byte_cnt + 16'd1;
+                if (rx_byte_done)
+                    rx_byte_cnt <= rx_byte_cnt + 16'd1;
+                if (line_err && !prev_line_err && (err_cnt != 8'hFF))
+                    err_cnt <= err_cnt + 8'd1;
+            end
+        end
+    end
+
+    always @(*) begin
+        case (dbg_mux_sel)
+            3'd0:    dbg_word = {6'd0, e0_pc};
+            3'd1:    dbg_word = {6'd0, aux_pc};
+            3'd2:    dbg_word = {dbg_reg_x, dbg_reg_y};
+            3'd3:    dbg_word = {dbg_osr, rx_data};
+            3'd4:    dbg_word = tx_byte_cnt;
+            3'd5:    dbg_word = rx_byte_cnt;
+            3'd6:    dbg_word = {err_cnt, dbg_jmp_page, dbg_se0, rx_sync_locked, line_err, dbg_halt};
+            default: dbg_word = {4'd0, trace_done, trace_armed, trace_waddr};
+        endcase
+    end
+
+    wire e0_run_en = en && (!dbg_halt || dbg_step);
+    wire e1_run_en = eng1_en && (!dbg_halt || dbg_step);
+
     proto_engine u_engine (
         .clk               (clk),
         .rst_n             (rst_n),
-        .en                (en),
+        .en                (e0_run_en),
         .clk_div           (clk_div),
         .shift_lsb         (shift_lsb),
         .side_pindirs      (side_pindirs),
@@ -413,6 +633,8 @@ module tt_um_electronics_club_iitk (
         .whiten_rx_en      (whiten_rx_en),
         .whiten_reset      (whiten_reset),
         .whiten_auto_skip  (whiten_auto_skip),
+        .stuff_bidir       (stuff_bidir),
+        .glitch_filter_en  (glitch_filter_en),
         .rx_sync_word      (rx_sync_word),
         .rx_sync_len_m1    (rx_sync_len_m1),
         .rx_sync_en        (rx_sync_en),
@@ -443,21 +665,29 @@ module tt_um_electronics_club_iitk (
         .rx_data           (rx_data),
         .tx_fifo_pop       (tx_fifo_pop),
         .tx_fifo_rdata     (tx_fifo_rdata),
+        .tx_fifo_ready     (tx_fifo_ready),
         .tx_fifo_empty     (tx_fifo_empty),
         .rx_fifo_push      (rx_fifo_push),
         .rx_fifo_wdata     (rx_fifo_wdata),
         .rx_fifo_full      (rx_fifo_full),
         .irq_sw_clr        (irq_sw_clr),
         .irq_sw            (irq_sw),
-        .uio_in            (uio_in),
+        .uio_in            (e0_uio_in),
         .uio_out           (eng0_uio_out),
-        .uio_oe            (eng0_uio_oe)
+        .uio_oe            (eng0_uio_oe),
+        .dbg_reg_x         (dbg_reg_x),
+        .dbg_reg_y         (dbg_reg_y),
+        .dbg_osr           (dbg_osr),
+        .dbg_jmp_page      (dbg_jmp_page),
+        .dbg_se0           (dbg_se0),
+        .tx_byte_done      (tx_byte_done),
+        .rx_byte_done      (rx_byte_done)
     );
 
     aux_engine u_aux_engine (
         .clk          (clk),
         .rst_n        (rst_n),
-        .en           (eng1_en),
+        .en           (e1_run_en),
         .eng_reset    (eng1_reset),
         .start_pc     (eng1_start_pc),
         .clk_div      (eng1_clk_div),
@@ -471,7 +701,7 @@ module tt_um_electronics_club_iitk (
         .pc           (aux_pc),
         .instr        (aux_instr),
         .instr_ready  (e1_instr_ready),
-        .pin_in       (pin_in_sync),
+        .pin_in       (e1_pin_in),
         .uio_out      (eng1_uio_out),
         .uio_oe       (eng1_uio_oe),
         .rx_data      (eng1_rx_data)
@@ -487,6 +717,6 @@ module tt_um_electronics_club_iitk (
     assign uo_out[7:2] = 6'b000000;
 
     // Prevent unused-signal lint warnings in Tiny Tapeout precheck
-    wire _unused = &{ena, ui_in[7:3], tx_fifo_count, imem_bank, 1'b0};
+    wire _unused = &{ena, ui_in[7:3], imem_bank, rx_fifo_ready, 1'b0};
 
 endmodule

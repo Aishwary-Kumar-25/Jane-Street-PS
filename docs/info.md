@@ -1,14 +1,18 @@
 ## How it works
 
-This project is a general-purpose, programmable protocol emulator ASIC targeting IHP 130 nm CMOS5L on Tiny Tapeout (`8x4` tiles). Since **v0.5** (current: **v0.6**), the project declares **60 MHz** (`CLOCK_PERIOD: 16.6` ns in `src/config.json`, `clock_hz: 60000000` in `info.yaml`) for exact 40x USB Low-Speed (1.5 Mbps), 3 clocks/half-bit 10BASE-T Ethernet, and 60 clocks/bit BLE 1M baseband framing. The previous v0.4 50 MHz (`20.0` ns) `gds.yaml` build closed with `+8.170 ns` worst slow-corner slack (~84.5 MHz est. max, `3.66 mW`, `0.144/0.281 mV` IR drop, LVS/DRC/precheck 10/10 clean, `11.8%` total utilization); re-verify v0.6 timing and utilization in `gds.yaml` after pushing.
+This project is a general-purpose, programmable protocol emulator ASIC targeting IHP 130 nm CMOS5L on Tiny Tapeout (`8x4` tiles). Since **v0.5** (current: **v1.0**), the project declares **60 MHz** (`CLOCK_PERIOD: 16.6` ns in `src/config.json`, `clock_hz: 60000000` in `info.yaml`) for exact 40x USB Low-Speed (1.5 Mbps), 3 clocks/half-bit 10BASE-T Ethernet, and 60 clocks/bit BLE 1M baseband framing.
 
-### Architecture (v0.6)
+> **Physical Verification Status:** The previous **v0.6** 60 MHz (`16.6` ns) flop-FIFO `gds.yaml` build closed across all 3 corners (`+3.0625 ns` worst slow-corner slack / ~73.9 MHz est. max, `13.8 mW`, `0.204/0.246 mV` IR drop, LVS/DRC/precheck 10/10 clean, `31.3%` total utilization). **v1.0** replaces the flop FIFOs with **two 2 KB (`512x32`) SRAM macros**, grows IMEM to **1024x16 SRAM**, adds a **512x16 (1 KB) 60 MHz trace buffer SRAM** (`7 KB` hard SRAM total), CAN bidirectional stuffing, USB `SE0`, 3-sample glitch filter, `OP_JMPY` (`JMP Y--` / `SE0` / `!SE0`), internal loopback crossbar, and single-step/telemetry debug — re-verify **v1.0** physical timing, power, utilization, and `sram_obs_figures.json` across all 4 macros in `gds.yaml` after pushing.
 
-- **`host_spi_loader`**: Receives 24-bit SPI Mode 0 frames (`{cmd[7:0], data[15:0]}`) through 2-FF/3-FF synchronizers. Addresses the 256 x 16-bit shared instruction memory (`0x00..0x7F` + bank bit), configures both engines, FIFOs, IRQs, line coder, CRC (incl. custom 32-bit seed), BLE whitening LFSR, and the 1..32-bit RX sync-word / Access-Address correlator, and provides safe atomic RX FIFO pop.
-- **`sram` (`RM_IHPSG13_1P_256x16_c2_bm_bist`)**: Hard IHP SG13CMOS5L **256 x 16-bit single-port SRAM macro** shared by both engines via a 1-cycle read arbiter + 1-word per-engine instruction cache with zero-wait-state bypass (powered via `Project.ExtendPowerStripes` / `librelane_plugin_sram_pdn.py`; IR-drop analysis bracketed by `Project.SramPsmView`/`Project.SramPsmRestore`).
-- **`proto_engine` (Engine 0)**: Full protocol engine with 8-bit `PC` + `SET PAGE`, 16-bit clock divider, 3-bit delay (`[0..7]`), **multi-bit `OUT N` / `IN N` (`1..31` bits)**, **auto-push / auto-pull** every 8 payload bits, 2-FF input synchronizers, edge/phase resync, **NRZ / NRZI / Manchester** TX+RX coding, differential TX pair (`out_pin_sel ^ 1`), 1s-stuffing/unstuffing (USB LS / HDLC style) with `line_err`, **BLE 7-bit data whitening LFSR (`x^7 + x^4 + 1`)** with TX auto-skip across Preamble/Access Address and continuous whitening across auto-appended CRC-24 bytes, and a **programmable 1..32-bit RX sync-word / Access-Address correlator** (`0x93..0x95`) supporting LSB-first (BLE `0x8E89BED6`, Ethernet SFD `0xD5`) and MSB-first (`0x2DD4`) auto-arming of RX de-whitening, CRC, and byte alignment.
-- **`aux_engine` (Engine 1)**: Compact concurrent engine sharing the 256 x 16-bit SRAM macro and 2-FF synchronized `pin_in`, with its own `PC`, clock divider, `X`/`Y`/`OSR`/`ISR`, pin muxes, side-set pin, and per-pin ownership mask (`eng1_pin_mask`) for simultaneous protocols (e.g., 10BASE-T NLP keepalive pulses or a second serial channel).
-- **`sync_fifo` (TX & RX)**: Two **128 x 8-bit** pure Verilog-2001 FWFT synchronous FIFOs with overflow tracking and combinational handshake (fits Preamble + SFD + 60-byte body = 68 bytes for a minimum 64-byte IEEE 802.3 MAC frame including FCS in a single preload).
+### Architecture (v1.0)
+
+- **`host_spi_loader`**: Receives 24-bit SPI Mode 0 frames (`{cmd[7:0], data[15:0]}`) through 2-FF/3-FF synchronizers. Addresses the **1024 x 16-bit** shared instruction memory (`0x00..0x7F` + 3-bit bank via `0x96`), configures both engines, FIFOs, IRQs, line coder, CRC (incl. custom 32-bit seed), BLE whitening LFSR, 1..32-bit RX sync-word correlator, CAN bidir stuffing / glitch filter (`0x97`), trace buffer (`0x98..0x99`), internal loopback crossbar (`0x9A`), and single-step / telemetry (`0x9B`). Provides atomic RX FIFO pop plus exact 12-bit RX/TX FIFO count readback (`read_mode=101`/`110`).
+- **`sram_imem` (`RM_IHPSG13_1P_1024x16_c2_bm_bist`)**: Hard IHP SG13CMOS5L **1024 x 16-bit (2 KB) single-port SRAM macro** shared by both engines via a 1-cycle read arbiter + 1-word per-engine instruction cache (bottom-left `FS` at `[3.36, 3.78]`).
+- **`sram_trace` (`RM_IHPSG13_1P_512x16_c2_bm_bist`) + `trace_buffer`**: On-chip **512 x 16-bit (1 KB) 60 MHz logic analyzer** capturing `{e0_uio_in[7:0], uio_out[7:0]}` every `(trace_div + 1)` cycles with 7 trigger modes (immediate, pin rise/fall/both, `rx_sync_locked`, `line_err`, `irq_sw`) (top-left `N` at `[3.36, 514.08]`, 174 µm channel above `sram_imem`).
+- **`sram_tx` & `sram_rx` (`2 x RM_IHPSG13_1P_512x32_c2_bm_bist`) + `sram_fifo_2k`**: Two hard **2048 x 8-bit (2 KB)** FWFT packet buffers with 32-bit head-word cache, 32-bit next-word prefetch, active-high byte-mask writes (`A_BM`), and write-through coherency (right edge `FS`/`N` at `[1295.96, 3.78]` and `[1295.96, 514.08]`, 319 µm open pin channel). Holds a **full 1,518-byte maximum IEEE 802.3 Ethernet MTU frame** (+ Preamble + SFD = 1,522B) in a single preload.
+  All four SRAM macros are powered via `Project.ExtendPowerStripes` (`librelane_plugin_sram_pdn.py`), with `OpenROAD.IRDropReport` bracketed by `Project.SramPsmView`/`Project.SramPsmRestore` (fail-fast GDS `50/0` validation across all macros).
+- **`proto_engine` (Engine 0)**: Full protocol engine with **10-bit `PC`** + `SET PAGE` (`0..15`), 16-bit clock divider, 3-bit delay (`[0..7]`), **multi-bit `OUT N` / `IN N` (`1..31` bits)**, **auto-push / auto-pull** every 8 payload bits, 2-FF input synchronizers + optional **3-sample majority-vote glitch filter**, edge/phase resync, **NRZ / NRZI / Manchester** TX+RX coding, differential TX pair (`out_pin_sel ^ 1`), **USB/HDLC 1s-stuffing** OR **CAN 2.0 bidirectional 0/1 bit-stuffing** (`0x97[0]`), USB **`SE0` detection** (`WAIT SE0/!SE0`, `JMP SE0/!SE0`), **`JMP Y--` nested loops** (`OP_JMPY` `3'b110`), **BLE 7-bit data whitening LFSR (`x^7 + x^4 + 1`)** with TX auto-skip across Preamble/Access Address and continuous whitening across auto-appended CRC-24 bytes, and a **programmable 1..32-bit RX sync-word / Access-Address correlator** (`0x93..0x95`).
+- **`aux_engine` (Engine 1)**: Compact concurrent engine sharing `sram_imem` with its own 10-bit `PC`, clock divider, `X`/`Y`/`OSR`/`ISR`, `JMP Y--` (`OP_JMPY`), pin muxes, side-set pin, and per-pin ownership mask (`eng1_pin_mask`).
 - **`crc_engine`**: General-purpose 1..32-bit serial CRC/LFSR (normal MSB-first or reflected LSB-first, all-0 / all-1 / **custom 32-bit seed** init, optional xor-out; covers USB CRC-5/CRC-16, Ethernet CRC-32, **BLE CRC-24**, CAN CRC-15, SMBus CRC-8).
 
 ### Pinout
@@ -26,29 +30,35 @@ This project is a general-purpose, programmable protocol emulator ASIC targeting
 
 | `cmd` | Action |
 | --- | --- |
-| `0x00`..`0x7F` | Write `data[15:0]` to shared 256 x 16 IMEM at `{imem_bank, cmd[6:0]}` |
+| `0x00`..`0x7F` | Write `data[15:0]` to shared 1024 x 16 IMEM at `{imem_bank[2:0], cmd[6:0]}` |
 | `0x80` | `CTRL`: `[0]=en`, `[1]=shift_lsb`, `[2]=side_pindirs`, `[5:3]=out_pin_sel`, `[8:6]=in_pin_sel`, `[11:9]=jmp_pin_sel`, `[12]=sync_bypass`, `[14:13]=resync_mode` |
 | `0x81` | `CLK_DIV`: Engine 0 16-bit divider (1 tick every `clk_div + 1` clocks) |
 | `0x82` | `TX_DATA` (legacy): direct load of `data[7:0]` into Engine 0 `OSR` |
-| `0x83` | `TX_FIFO_PUSH`: push `data[7:0]` into 128-byte TX FIFO |
+| `0x83` | `TX_FIFO_PUSH`: push `data[7:0]` into 2 KB (`2048 x 8`) SRAM-backed TX FIFO |
 | `0x84` | `FIFO_IRQ_CTRL`: `[0]=tx_clear`, `[1]=rx_clear`, `[2]=irq_sw_clr`, `[3]=irq_en_rx_ne`, `[4]=irq_en_tx_empty`, `[5]=irq_en_sw`, `[6]=irq_en_ovf` |
 | `0x85` | `RESYNC_DIV`: 16-bit `div_cnt` reload value on `resync_mode` edge match |
 | `0x86` | `RX_FIFO_POP`: atomically pops the RX FIFO head byte (armed only when `read_mode==000` and FIFO non-empty at `cs_falling`) |
 | `0x87` | `CODER_CFG`: `[1:0]=line_mode`, `[2]=coder_inv`, `[3]=diff_tx_en`, `[4]=bit_stuff_en`, `[7:5]=stuff_thresh` (`0`->`6`), `[8]=coder_reset`, `[9]=nrzi_init`, `[10]=crc_tx_en`, `[11]=crc_rx_en`, `[12]=crc_init_strobe`, `[13]=crc_init_ones`, `[14]=crc_xorout` |
 | `0x88` | `CRC_POLY_LO`: `crc_poly[15:0]` |
 | `0x89` | `CRC_POLY_HI`: `crc_poly[31:16]` |
-| `0x8A` | `CRC_CFG`: `[4:0]=width_m1`, `[5]=lsb_first`, `[6]=crc_en`, `[7]=host_step`, `[8]=host_step_val`, `[13:11]=read_mode` (`000`=FIFO/status, `001`=CRC[15:0]+status, `010`=CRC[31:16]+status, `011`=rx_sync_locked/line_err+status+rx_count, `100`=eng1_rx+status+rx_count) |
-| `0x8B` | `ENGINE_CFG`: `[0]=imem_bank`, `[1]=auto_push_en`, `[2]=auto_pull_en`, `[3]=cnt_reset`, `[5:4]=jmp_page_init`, `[6]=eng1_en`, `[7]=eng1_shift_lsb`, `[15:8]=eng1_start_pc` |
+| `0x8A` | `CRC_CFG`: `[4:0]=width_m1`, `[5]=lsb_first`, `[6]=crc_en`, `[7]=host_step`, `[8]=host_step_val`, `[13:11]=read_mode` (`000`=FIFO/status, `001`=CRC[15:0]+status, `010`=CRC[31:16]+status, `011`=rx_sync_locked/line_err+status+rx_count_sat, `100`=eng1_rx+status+rx_count_sat, `101`=rx_fifo_count[11:0]+status, `110`=tx_fifo_count[11:0]+status, `111`=`{0x9B[6] ? dbg_word : trace_rdata, status}`) |
+| `0x8B` | `ENGINE_CFG`: `[0]=imem_bank[0]`, `[1]=auto_push_en`, `[2]=auto_pull_en`, `[3]=cnt_reset`, `[5:4]=jmp_page_init[1:0]`, `[6]=eng1_en`, `[7]=eng1_shift_lsb`, `[15:8]=eng1_start_pc[7:0]` |
 | `0x8C` | `ENG1_PIN_CFG`: `[2:0]=out_pin`, `[5:3]=in_pin`, `[8:6]=jmp_pin`, `[11:9]=side_pin`, `[13]=eng1_reset` |
 | `0x8D` | `ENG1_CLK_DIV`: Engine 1 16-bit divider |
 | `0x8E` | `ENG1_MASK_TX`: `[7:0]=eng1_pin_mask`, `[15:8]=eng1_tx_data` (loads Engine 1 `OSR`) |
-| `0x8F` | `CRC_AUTO_CFG`: `[4:0]=crc_skip_bytes`, `[5]=crc_auto_en`, `[7:6]=crc_append_cnt_m1` (`0..3` -> `1..4B`), `[8]=crc_auto_reset` (gapless header-skip + CRC auto-append; updates `crc_run_en` and `whiten_tx_active` only when `crc_auto_en=1`) |
+| `0x8F` | `CRC_AUTO_CFG`: `[4:0]=crc_skip_bytes`, `[5]=crc_auto_en`, `[7:6]=crc_append_cnt_m1` (`0..3` -> `1..4B`), `[8]=crc_auto_reset` (updates `crc_run_en` and `whiten_tx_active` only when `crc_auto_en=1`) |
 | `0x90` | `CRC_SEED_LO`: `crc_seed[15:0]` (custom CRC init seed) |
 | `0x91` | `CRC_SEED_HI`: `crc_seed[31:16]` |
-| `0x92` | `WHITEN_CFG`: `[6:0]=whiten_seed` (BLE: `{1'b1, ch[5:0]}`), `[7]=whiten_tx_en`, `[8]=whiten_rx_en` (gated by `rx_sync_locked` when `rx_sync_en=1`), `[9]=whiten_reset`, `[10]=crc_use_seed`, `[11]=whiten_auto_skip` (TX-only, active when `crc_auto_en=1`: skips header with `crc_skip_bytes`, stays active for CRC auto-append) |
+| `0x92` | `WHITEN_CFG`: `[6:0]=whiten_seed` (BLE: `{1'b1, ch[5:0]}`), `[7]=whiten_tx_en`, `[8]=whiten_rx_en` (gated by `rx_sync_locked` when `rx_sync_en=1`), `[9]=whiten_reset`, `[10]=crc_use_seed`, `[11]=whiten_auto_skip` (TX-only, active when `crc_auto_en=1`) |
 | `0x93` | `RX_SYNC_WORD_LO`: `rx_sync_word[15:0]` |
 | `0x94` | `RX_SYNC_WORD_HI`: `rx_sync_word[31:16]` |
-| `0x95` | `RX_SYNC_CFG`: `[4:0]=rx_sync_len_m1` (`1..32` bits), `[5]=rx_sync_en`, `[6]=rx_sync_reset`, `[7]=rx_sync_auto_arm` (while hunting, suppresses `rx_stuff_now` & `line_err`; on match, clears `ones_cnt_rx`, arms CRC init+enable, reloads `whiten_rx_lfsr`, resets `isr_bit_cnt`) |
+| `0x95` | `RX_SYNC_CFG`: `[4:0]=rx_sync_len_m1` (`1..32` bits), `[5]=rx_sync_en`, `[6]=rx_sync_reset`, `[7]=rx_sync_auto_arm` |
+| `0x96` | `IMEM_EXT_CFG`: `[2:0]=imem_bank[2:0]` (8 banks x 128 = `1024`), `[6:3]=jmp_page_init[3:0]` (16 pages x 64), `[8:7]=eng1_start_pc[9:8]` |
+| `0x97` | `PROTO_EXT_CFG`: `[0]=stuff_bidir` (`0`=1s-stuffing, `1`=CAN bidirectional 0/1 stuffing), `[1]=glitch_filter_en` (`1`=3-sample majority vote when `sync_bypass=0`) |
+| `0x98` | `TRACE_CFG`: `[0]=arm` (strobe), `[1]=stop` (strobe), `[4:2]=trig_mode` (`0`=imm, `1`=rise, `2`=fall, `3`=both, `4`=sync_lock, `5`=line_err, `6`=irq_sw), `[7:5]=trig_pin_sel`, `[15:8]=trace_div` (`0`=full 60 MHz) |
+| `0x99` | `TRACE_RD_ADDR`: `[8:0]=addr` (`0..511`), launches 1-cycle SRAM read into `trace_rdata[15:0]` |
+| `0x9A` | `LOOPBACK_CFG`: `[0]=loop_e0_to_e0`, `[1]=loop_e0_to_e1`, `[2]=loop_e1_to_e0`, `[10:3]=loop_pin_mask[7:0]` (internal same-pin crossbar, zero external wires) |
+| `0x9B` | `DBG_CTRL`: `[0]=dbg_step` (1-cycle strobe), `[1]=dbg_halt`, `[2]=dbg_cnt_clear` (strobe), `[5:3]=dbg_mux_sel` (`0`=e0_pc, `1`=aux_pc, `2`=`{X,Y}`, `3`=`{OSR,rx_data}`, `4`=tx_byte_cnt, `5`=rx_byte_cnt, `6`=`{err_cnt,jmp_page,se0,sync_lock,line_err,halt}`, `7`=`{4'd0,done,armed,waddr[9:0]}`), `[6]=read_dbg_not_trace` |
 | `0xFF` | NOP: safely peeks the active `read_mode` word on `HOST_MISO` |
 
 ### Instruction Set (16-bit)
@@ -56,17 +66,28 @@ This project is a general-purpose, programmable protocol emulator ASIC targeting
 `[15:13] opcode | [12:10] delay (0..7) | [9] side_en | [8] side_val | [7:0] operand`
 
 - `JMP` (`000`): unconditional, `X--`, `!PIN`, or `PIN` jump to `{jmp_page, operand[5:0]}`
-- `WAIT` (`001`): stall until synchronized `pin_in[idx] == pol`
-- `IN [N]` (`010`): shift `N` (`0`/`1`->1, `2..31`) decoded/unstuffed bits into `ISR` (gapless multi-bit)
-- `OUT [PINS|PINDIRS,] [N]` (`011`): shift `N` (`0`/`1`->1, `2..31`) payload bits out (gapless multi-bit)
+- `WAIT` (`001`): `WAIT pol, idx` (pin match) or `WAIT SE0` / `WAIT !SE0` (`operand[6]=1`: `{pin[in^1], pin[in]} == 2'b00`; Engine 0 only, `aux_engine` supports `WAIT pol, idx`)
+- `IN [N]` (`010`): shift `N` (`0`/`1`->1, `2..31`) decoded/unstuffed bits into `ISR`
+- `OUT [PINS|PINDIRS,] [N]` (`011`): shift `N` (`0`/`1`->1, `2..31`) payload bits out
 - `PUSH` / `PULL` (`100`): Engine 0 FIFO transfer (`BLOCK` / `NOBLOCK`)
-- `SET` (`101`): write 5-bit immediate to `X`, `Y`, `uio_out[4:0]`, `uio_oe[4:0]`, `PAGE` (`jmp_page[1:0]`), or `CRC` (`0`=freeze, `1`=enable, `2`=init, `3`=init+enable, `4..7`=freeze and load `crc_out` byte `0..3` into `OSR`). For gapless packet framing without `SET CRC` tick gaps, use `0x8F` (`CRC_AUTO_CFG`).
+- `SET` (`101`): write 5-bit immediate to `X`, `Y`, `uio_out[4:0]`, `uio_oe[4:0]`, `PAGE` (`0..15`), or `CRC`
+- `JMPY` (`110`): extended branch (`00`=`JMP Y--`, `01`=`JMP !SE0`, `10`=`JMP SE0`) — `aux_engine` implements `JMP Y--`
 - `NOP` / `IRQ` (`111`): `operand=0` is `NOP`; `operand[7]=1` clears `irq_sw`; otherwise sets `irq_sw`
 
 ## How to test
 
-1. Assemble a protocol program (supports `.org <addr>` and page-aware label checks for `JMP`): `python tools/asm.py programs/spi.asm -o programs/spi.hex`
-2. Run cocotb (Icarus Verilog): `cd test && make`
-3. Run all 8 standalone testbenches (`spi`, `uart`, `i2c`, `fifo_sync`, `coder_crc`, `v04`, `usb_eth`, `ble_eth64`) in Icarus Verilog or Vivado `xsim` (see `test/README.md`). Note: Vivado `xsim` may return exit code `0` even on `$fatal`; always check stdout for `Fatal:`/`ERROR:`.
+1. Assemble a protocol program (supports `.org <addr>`, page-aware labels, `WAIT SE0`, `JMP Y--`): `python tools/asm.py programs/spi.asm -o programs/spi.hex`
+2. Run cocotb **60 MHz** testbench (also used for CI `gl_test`, external pins/SPI only): `cd test && make`
+3. Run all **11** standalone testbenches (`spi`, `uart`, `i2c`, `fifo_sync`, `coder_crc`, `v04`, `usb_eth`, `ble_eth64`, `sram2k`, `v08_proto`, `v09_trace_dbg`) in Icarus Verilog or Vivado `xsim` (see `test/README.md`).
+4. Run the RP2350 host driver self-test: `python host/proto_host.py --self-test`
 
-Note: On ASIC silicon, SRAM contents are uninitialized at reset; always load instructions via SPI while `en=0` and `eng1_en=0`. `tb_ble_eth64_xsim.sv` verifies an **exact 64-byte minimum IEEE 802.3 Ethernet MAC frame** (7B Preamble + 1B SFD + 60B body [14B header + 46B payload] = 68B preloaded, + 4B auto-appended FCS = 72B on wire gapless @ 50.0 ns/half-bit), **full-packet BLE 1M Advertising Ch 37** digital baseband (TX: raw Preamble + AA + whitened PDU + CRC-24; RX: 3 noise bits + raw Preamble + raw AA `0x8E89BED6` auto-locked on exact AA end by the 32-bit correlator, auto-armed de-whitening + `0x000000` CRC-24 residue), generic RX sync-word hunting (8b LSB-first Ethernet SFD `0xD5`, 16b MSB-first `0x2DD4`, NRZI + bit-stuff HDLC `0x7E`, and 2-FF free-running `sync_bypass=0`), `crc_auto_en=0` manual-gate/whitening preservation, and bit-stuff + RX de-whitening `line_err` safety. Physical 60 MHz closure at `CLOCK_PERIOD: 16.6` ns must be confirmed in `gds.yaml`. BLE/USB/Ethernet require external physical-layer Pmods (2.4 GHz GFSK RF front-end for BLE, pull-up + series R for USB LS, magnetics + diff driver/receiver for 10BASE-T).
+### External Hardware Notes & Limitations
+
+- On ASIC silicon, SRAM contents are uninitialized at reset; always load instructions via SPI while `en=0` and `eng1_en=0`.
+- **BLE 1M** is digital link-layer only (requires an external 2.4 GHz GFSK RF front-end for wireless transmission).
+- **USB LS (1.5 Mbps)** requires an external 1.5 kΩ pull-up and series resistors; **10BASE-T Ethernet** requires an external differential transceiver/magnetics Pmod.
+- Physical **v1.0** 60 MHz timing/power/area and `sram_obs_figures.json` for all 4 SRAM macros must be confirmed via `gds.yaml` after pushing.
+
+### AI-Assisted Development Disclosure
+
+Parts of the RTL verification testbenches, Python tooling (`host/proto_host.py`), and documentation updates were drafted with AI assistance (Antigravity / Gemini) and verified locally against Verilator 5.055, Yosys 0.72, Icarus Verilog 14.0, cocotb 2.1.0, and Vivado `xsim` 2026.1.

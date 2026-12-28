@@ -20,7 +20,7 @@ module proto_engine (
     input  wire        auto_push_en,      // Auto-push ISR -> RX FIFO every 8 decoded RX bits
     input  wire        auto_pull_en,      // Auto-pull TX FIFO -> OSR every 8 payload TX bits
     input  wire        cnt_reset,         // Strobe: reset rep_rem, osr/isr bit counts, jmp_page
-    input  wire [1:0]  jmp_page_init,     // Value loaded into jmp_page on cnt_reset
+    input  wire [3:0]  jmp_page_init,     // Value loaded into jmp_page on cnt_reset
 
     // Gapless CRC header-skip & auto-append config (cmd 0x8F)
     input  wire [4:0]  crc_skip_bytes,    // Initial TX bytes skipped before auto-init & enable CRC
@@ -34,6 +34,10 @@ module proto_engine (
     input  wire        whiten_rx_en,      // Enable RX de-whitening (post-line-coding, pre-CRC/ISR)
     input  wire        whiten_reset,      // Strobe: reload TX/RX whitening LFSRs from whiten_seed
     input  wire        whiten_auto_skip,  // Gate TX whitening with crc_skip_bytes & stay on for CRC append
+
+    // Extended protocol primitives (cmd 0x97)
+    input  wire        stuff_bidir,       // 0=1s-stuffing (USB/HDLC), 1=bidirectional 0/1 stuffing (CAN)
+    input  wire        glitch_filter_en,  // 1=3-sample majority voter on synchronized uio_in
 
     // Programmable 1..32-bit RX sync-word / Access-Address correlator (cmds 0x93..0x95)
     input  wire [31:0] rx_sync_word,      // Target sync word / BLE Access Address
@@ -62,8 +66,8 @@ module proto_engine (
     input  wire [31:0] crc_out_in,
     input  wire [31:0] crc_next_out_in,
 
-    // External shared 256x16 IHP SRAM instruction fetch port
-    output reg  [7:0]  pc,
+    // External shared 1024x16 IHP SRAM instruction fetch port
+    output reg  [9:0]  pc,
     input  wire [15:0] instr,
     input  wire        instr_ready,
     output wire [7:0]  pin_in_out,
@@ -76,6 +80,7 @@ module proto_engine (
     // Engine <-> FIFO interfaces (combinational strobes so back-to-back PUSH/PULL at clk_div=0 see updated state)
     output wire        tx_fifo_pop,
     input  wire [7:0]  tx_fifo_rdata,
+    input  wire        tx_fifo_ready,
     input  wire        tx_fifo_empty,
 
     output wire        rx_fifo_push,
@@ -89,11 +94,20 @@ module proto_engine (
     // Tiny Tapeout bidirectional protocol bus
     input  wire [7:0]  uio_in,
     output reg  [7:0]  uio_out,
-    output reg  [7:0]  uio_oe
+    output reg  [7:0]  uio_oe,
+
+    // Read-only telemetry & byte-completion strobes (v0.9 debug)
+    output wire [7:0]  dbg_reg_x,
+    output wire [7:0]  dbg_reg_y,
+    output wire [7:0]  dbg_osr,
+    output wire [3:0]  dbg_jmp_page,
+    output wire        dbg_se0,
+    output wire        tx_byte_done,
+    output wire        rx_byte_done
 );
 
     // --------------------------------------------------------
-    // Opcodes (MOV=3'b110 is reserved/unimplemented)
+    // Opcodes (3'b110 = JMPY: JMP Y-- / JMP SE0 / JMP !SE0)
     // --------------------------------------------------------
     localparam [2:0] OP_JMP  = 3'b000;
     localparam [2:0] OP_WAIT = 3'b001;
@@ -101,6 +115,7 @@ module proto_engine (
     localparam [2:0] OP_OUT  = 3'b011;
     localparam [2:0] OP_FIFO = 3'b100; // operand[7]: 0=PUSH, 1=PULL; operand[0]: 1=BLOCK
     localparam [2:0] OP_SET  = 3'b101; // dst 3'b100: jmp_page; dst 3'b101: CRC gate/init/load OSR
+    localparam [2:0] OP_JMPY = 3'b110; // operand[7:6]: 00=Y--, 01=!SE0, 10=SE0
     localparam [2:0] OP_IRQ  = 3'b111; // operand=0 -> NOP; operand[7]=1 -> clear irq_sw; else set irq_sw
 
     localparam [1:0] MODE_NRZ   = 2'b00;
@@ -110,7 +125,7 @@ module proto_engine (
     // --------------------------------------------------------
     // Internal Registers (instruction memory lives in external IHP SRAM macro)
     // --------------------------------------------------------
-    reg [1:0]  jmp_page;
+    reg [3:0]  jmp_page;
     reg [15:0] div_cnt;
     reg [2:0]  delay_cnt;
     reg [4:0]  rep_rem;
@@ -126,6 +141,8 @@ module proto_engine (
     reg       nrzi_rx_prev;
     reg [2:0] ones_cnt_tx;
     reg [2:0] ones_cnt_rx;
+    reg       last_bit_tx;
+    reg       last_bit_rx;
     reg       manch_tx_phase;
     reg       manch_rx_phase;
     reg       manch_rx_first;
@@ -140,13 +157,17 @@ module proto_engine (
     reg [31:0] rx_sync_sh;
     reg [5:0]  rx_sync_bits;
 
-    // 2-FF input synchronizer for external protocol pins (ASIC-safe CDC)
+    // 2-FF input synchronizer + optional 3-sample majority-vote glitch filter
     reg [7:0]  uio_sync1;
     reg [7:0]  uio_sync2;
+    reg [7:0]  uio_sync3;
+    reg [7:0]  uio_sync4;
     reg        prev_in_pin;
 
-    wire [7:0] pin_in     = sync_bypass ? uio_in : uio_sync2;
+    wire [7:0] uio_filt   = (uio_sync2 & uio_sync3) | (uio_sync3 & uio_sync4) | (uio_sync2 & uio_sync4);
+    wire [7:0] pin_in     = sync_bypass ? uio_in : (glitch_filter_en ? uio_filt : uio_sync2);
     wire       cur_in_pin = pin_in[in_pin_sel];
+    wire       pin_se0    = (pin_in[in_pin_sel] == 1'b0) && (pin_in[in_pin_sel ^ 3'd1] == 1'b0);
     wire       in_fall    =  prev_in_pin & ~cur_in_pin;
     wire       in_rise    = ~prev_in_pin &  cur_in_pin;
     wire       resync_hit = (resync_mode[0] & in_fall) | (resync_mode[1] & in_rise);
@@ -180,9 +201,10 @@ module proto_engine (
     wire       tx_whiten_bit  = (whiten_tx_en && whiten_tx_active) ? whiten_tx_lfsr[0] : 1'b0;
     wire       tx_whitened    = out_bit ^ tx_whiten_bit;
 
-    // TX bit-stuff / Manchester phase decoding
+    // TX bit-stuff / Manchester phase decoding (supports 1s-stuffing and CAN bidirectional 0/1 stuffing)
     wire tx_stuff_now   = (line_mode != MODE_MANCH) && bit_stuff_en && (ones_cnt_tx == eff_stuff_thresh);
-    wire tx_payload_bit = tx_stuff_now ? 1'b0 : tx_whitened;
+    wire tx_stuff_val   = stuff_bidir ? ~last_bit_tx : 1'b0;
+    wire tx_payload_bit = tx_stuff_now ? tx_stuff_val : tx_whitened;
     wire tx_nrzi_toggle = coder_inv ? tx_payload_bit : ~tx_payload_bit;
     wire tx_nrzi_next   = tx_nrzi_toggle ? ~nrzi_tx_state : nrzi_tx_state;
     // IEEE 802.3 Manchester (coder_inv=0): 1 => L->H, 0 => H->L
@@ -249,24 +271,25 @@ module proto_engine (
                              crc_auto_init || (rx_sync_match && rx_sync_auto_arm);
 
     // Auto-push / auto-pull qualifiers
+    wire       tx_avail       = !tx_fifo_empty && tx_fifo_ready;
     wire [7:0] next_isr       = shift_lsb ? {rx_dec_bit, isr[7:1]} : {isr[6:0], rx_dec_bit};
     wire       auto_pull_fire = auto_pull_en && !crc_appending && is_out_payload_bit &&
-                                (osr_bit_cnt == 3'd7) && !tx_fifo_empty && !tx_load;
+                                (osr_bit_cnt == 3'd7) && tx_avail && !tx_load;
     wire       auto_push_fire = auto_push_en && is_in_payload_bit && !rx_sync_hunting && (isr_bit_cnt == 3'd7);
 
     // Combinational FIFO strobes (exact same-cycle update on back-to-back PUSH/PULL even at clk_div=0)
     // Skip pop if legacy host tx_load overrides OSR on the same cycle.
     assign rx_fifo_push  = (is_push_op && !(operand[0] && rx_fifo_full)) || auto_push_fire;
     assign rx_fifo_wdata = auto_push_fire ? next_isr : isr;
-    assign tx_fifo_pop   = ((is_pull_op && !tx_fifo_empty) || auto_pull_fire) && !tx_load;
+    assign tx_fifo_pop   = ((is_pull_op && tx_avail) || auto_pull_fire) && !tx_load;
 
     // --------------------------------------------------------
     // Core Execution Engine
     // --------------------------------------------------------
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            pc             <= 8'd0;
-            jmp_page       <= 2'd0;
+            pc             <= 10'd0;
+            jmp_page       <= 4'd0;
             div_cnt        <= 16'd0;
             delay_cnt      <= 3'd0;
             rep_rem        <= 5'd0;
@@ -280,6 +303,8 @@ module proto_engine (
             nrzi_rx_prev   <= 1'b0;
             ones_cnt_tx    <= 3'd0;
             ones_cnt_rx    <= 3'd0;
+            last_bit_tx    <= 1'b0;
+            last_bit_rx    <= 1'b0;
             manch_tx_phase <= 1'b0;
             manch_rx_phase <= 1'b0;
             manch_rx_first <= 1'b0;
@@ -297,6 +322,8 @@ module proto_engine (
             line_err         <= 1'b0;
             uio_sync1      <= 8'd0;
             uio_sync2      <= 8'd0;
+            uio_sync3      <= 8'd0;
+            uio_sync4      <= 8'd0;
             prev_in_pin    <= 1'b0;
             irq_sw         <= 1'b0;
             uio_out        <= 8'd0;
@@ -305,6 +332,8 @@ module proto_engine (
             // Always synchronize external protocol inputs
             uio_sync1   <= uio_in;
             uio_sync2   <= uio_sync1;
+            uio_sync3   <= uio_sync2;
+            uio_sync4   <= uio_sync3;
             prev_in_pin <= cur_in_pin;
 
             if (coder_reset) begin
@@ -312,6 +341,8 @@ module proto_engine (
                 nrzi_rx_prev   <= nrzi_init;
                 ones_cnt_tx    <= 3'd0;
                 ones_cnt_rx    <= 3'd0;
+                last_bit_tx    <= 1'b0;
+                last_bit_rx    <= 1'b0;
                 manch_tx_phase <= 1'b0;
                 manch_rx_phase <= 1'b0;
                 manch_rx_first <= 1'b0;
@@ -382,22 +413,27 @@ module proto_engine (
 
                         case (opcode)
                             OP_WAIT: begin
-                                // Stall PC until pin_in[idx] == polarity
-                                if (pin_in[operand[2:0]] == operand[7]) begin
+                                // operand[6]=1: WAIT SE0 (pol=1) / !SE0 (pol=0); else wait pin_in[idx] == pol
+                                if (operand[6]) begin
+                                    if (pin_se0 == operand[7]) begin
+                                        delay_cnt <= delay;
+                                        pc        <= pc + 10'd1;
+                                    end
+                                end else if (pin_in[operand[2:0]] == operand[7]) begin
                                     delay_cnt <= delay;
-                                    pc        <= pc + 8'd1;
+                                    pc        <= pc + 10'd1;
                                 end
                             end
 
                             OP_SET: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1;
+                                pc        <= pc + 10'd1;
                                 case (operand[7:5])
                                     3'b000: reg_x        <= {3'b000, operand[4:0]};
                                     3'b001: reg_y        <= {3'b000, operand[4:0]};
                                     3'b010: uio_out[4:0] <= operand[4:0];
                                     3'b011: uio_oe[4:0]  <= operand[4:0];
-                                    3'b100: jmp_page     <= operand[1:0];
+                                    3'b100: jmp_page     <= operand[3:0];
                                     3'b101: begin
                                         // SET CRC, imm5:
                                         //   bit2=0: bit0 -> crc_run_en, bit1 -> 1-cycle crc_eng_init pulse
@@ -435,9 +471,14 @@ module proto_engine (
                                     // Hold first half-bit; stay on OP_OUT for second half-bit
                                     manch_tx_phase <= 1'b1;
                                 end else if (line_mode != MODE_MANCH && tx_stuff_now) begin
-                                    // Inserted stuffed 0 bit: reset counter, keep OSR/bit-count/rep_rem/PC
+                                    // Inserted stuffed bit (0 for USB/HDLC, ~last_bit_tx for CAN bidir)
                                     nrzi_tx_state <= (line_mode == MODE_NRZI) ? tx_nrzi_next : nrzi_tx_state;
-                                    ones_cnt_tx   <= 3'd0;
+                                    if (stuff_bidir) begin
+                                        last_bit_tx <= tx_stuff_val;
+                                        ones_cnt_tx <= 3'd1; // Stuffed bit itself starts the next run (CAN spec!)
+                                    end else begin
+                                        ones_cnt_tx <= 3'd0;
+                                    end
                                 end else begin
                                     // Payload bit completed
                                     if (line_mode == MODE_MANCH)
@@ -446,10 +487,18 @@ module proto_engine (
                                         nrzi_tx_state <= tx_nrzi_next;
 
                                     if (line_mode != MODE_MANCH) begin
-                                        if (tx_whitened)
-                                            ones_cnt_tx <= ones_cnt_tx + 3'd1;
-                                        else
-                                            ones_cnt_tx <= 3'd0;
+                                        if (stuff_bidir) begin
+                                            if (ones_cnt_tx != 3'd0 && tx_whitened == last_bit_tx)
+                                                ones_cnt_tx <= ones_cnt_tx + 3'd1;
+                                            else
+                                                ones_cnt_tx <= 3'd1;
+                                            last_bit_tx <= tx_whitened;
+                                        end else begin
+                                            if (tx_whitened)
+                                                ones_cnt_tx <= ones_cnt_tx + 3'd1;
+                                            else
+                                                ones_cnt_tx <= 3'd0;
+                                        end
                                     end
 
                                     if (whiten_tx_en && whiten_tx_active)
@@ -505,7 +554,7 @@ module proto_engine (
                                         if (rep_rem == 5'd1) begin
                                             rep_rem   <= 5'd0;
                                             delay_cnt <= delay;
-                                            pc        <= pc + 8'd1;
+                                            pc        <= pc + 10'd1;
                                         end else begin
                                             rep_rem <= rep_rem - 5'd1;
                                         end
@@ -513,7 +562,7 @@ module proto_engine (
                                         rep_rem <= operand[4:0] - 5'd1;
                                     end else begin
                                         delay_cnt <= delay;
-                                        pc        <= pc + 8'd1;
+                                        pc        <= pc + 10'd1;
                                     end
                                 end
                             end
@@ -523,12 +572,19 @@ module proto_engine (
                                     manch_rx_first <= cur_in_pin;
                                     manch_rx_phase <= 1'b1;
                                 end else if (line_mode != MODE_MANCH && rx_stuff_now) begin
-                                    // Strip expected stuffed 0 bit; flag error if raw line bit is non-zero
+                                    // Strip expected stuffed bit (0 for USB/HDLC, ~last_bit_rx for CAN bidir)
                                     if (line_mode == MODE_NRZI)
                                         nrzi_rx_prev <= cur_in_pin;
-                                    ones_cnt_rx <= 3'd0;
-                                    if (rx_line_dec_bit != 1'b0)
-                                        line_err <= 1'b1;
+                                    if (stuff_bidir) begin
+                                        if (rx_line_dec_bit != ~last_bit_rx)
+                                            line_err <= 1'b1;
+                                        last_bit_rx <= rx_line_dec_bit;
+                                        ones_cnt_rx <= 3'd1; // Stuffed bit starts the next run (CAN spec!)
+                                    end else begin
+                                        ones_cnt_rx <= 3'd0;
+                                        if (rx_line_dec_bit != 1'b0)
+                                            line_err <= 1'b1;
+                                    end
                                 end else begin
                                     // Decoded payload bit completed
                                     if (line_mode == MODE_MANCH) begin
@@ -538,12 +594,19 @@ module proto_engine (
                                     end else begin
                                         if (line_mode == MODE_NRZI)
                                             nrzi_rx_prev <= cur_in_pin;
-                                        if (rx_sync_hunting)
+                                        if (rx_sync_hunting) begin
                                             ones_cnt_rx <= 3'd0;
-                                        else if (rx_line_dec_bit)
+                                        end else if (stuff_bidir) begin
+                                            if (ones_cnt_rx != 3'd0 && rx_line_dec_bit == last_bit_rx)
+                                                ones_cnt_rx <= ones_cnt_rx + 3'd1;
+                                            else
+                                                ones_cnt_rx <= 3'd1;
+                                            last_bit_rx <= rx_line_dec_bit;
+                                        end else if (rx_line_dec_bit) begin
                                             ones_cnt_rx <= ones_cnt_rx + 3'd1;
-                                        else
+                                        end else begin
                                             ones_cnt_rx <= 3'd0;
+                                        end
                                     end
 
                                     if (rx_sync_hunting) begin
@@ -575,7 +638,7 @@ module proto_engine (
                                             if (rep_rem == 5'd1) begin
                                                 rep_rem   <= 5'd0;
                                                 delay_cnt <= delay;
-                                                pc        <= pc + 8'd1;
+                                                pc        <= pc + 10'd1;
                                             end else begin
                                                 rep_rem <= rep_rem - 5'd1;
                                             end
@@ -583,7 +646,7 @@ module proto_engine (
                                             rep_rem <= operand[4:0] - 5'd1;
                                         end else begin
                                             delay_cnt <= delay;
-                                            pc        <= pc + 8'd1;
+                                            pc        <= pc + 10'd1;
                                         end
                                     end
                                 end
@@ -596,12 +659,14 @@ module proto_engine (
                                         isr         <= 8'd0;
                                         isr_bit_cnt <= 3'd0;
                                         delay_cnt   <= delay;
-                                        pc          <= pc + 8'd1;
+                                        pc          <= pc + 10'd1;
                                     end
                                 end else begin
-                                    // PULL: move TX FIFO head into OSR (stall if empty & BLOCK)
-                                    if (!(operand[0] && tx_fifo_empty)) begin
-                                        if (!tx_fifo_empty) begin
+                                    // PULL: move TX FIFO head into OSR (wait if SRAM head word is prefetching)
+                                    if (!tx_fifo_empty && !tx_fifo_ready) begin
+                                        // Hold PC for 1 cycle while sram_fifo_2k fetches head word
+                                    end else if (!(operand[0] && tx_fifo_empty)) begin
+                                        if (tx_avail) begin
                                             if (!tx_load) begin
                                                 osr         <= tx_fifo_rdata;
                                                 osr_bit_cnt <= 3'd0;
@@ -611,14 +676,14 @@ module proto_engine (
                                             osr_bit_cnt <= 3'd0;
                                         end
                                         delay_cnt <= delay;
-                                        pc        <= pc + 8'd1;
+                                        pc        <= pc + 10'd1;
                                     end
                                 end
                             end
 
                             OP_JMP: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1; // Default fall-through
+                                pc        <= pc + 10'd1; // Default fall-through
                                 case (operand[7:6])
                                     2'b00: pc <= {jmp_page, operand[5:0]}; // Always
                                     2'b01: begin                           // X-- != 0
@@ -638,9 +703,31 @@ module proto_engine (
                                 endcase
                             end
 
+                            OP_JMPY: begin
+                                delay_cnt <= delay;
+                                pc        <= pc + 10'd1;
+                                case (operand[7:6])
+                                    2'b00: begin                           // Y-- != 0
+                                        if (reg_y != 8'd0) begin
+                                            reg_y <= reg_y - 8'd1;
+                                            pc    <= {jmp_page, operand[5:0]};
+                                        end
+                                    end
+                                    2'b01: begin                           // !SE0
+                                        if (!pin_se0)
+                                            pc <= {jmp_page, operand[5:0]};
+                                    end
+                                    2'b10: begin                           // SE0
+                                        if (pin_se0)
+                                            pc <= {jmp_page, operand[5:0]};
+                                    end
+                                    default: ;
+                                endcase
+                            end
+
                             OP_IRQ: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1;
+                                pc        <= pc + 10'd1;
                                 if (operand != 8'd0) begin
                                     if (operand[7])
                                         irq_sw <= 1'b0;
@@ -651,7 +738,7 @@ module proto_engine (
 
                             default: begin
                                 delay_cnt <= delay;
-                                pc        <= pc + 8'd1;
+                                pc        <= pc + 10'd1;
                             end
                         endcase
                     end
@@ -660,7 +747,16 @@ module proto_engine (
         end
     end
 
-    // Reserved/unused bits kept for readability and future JMP Y--
-    wire _unused = &{crc_next_out_in[31:8], reg_y, 1'b0};
+    // Read-only debug telemetry taps
+    assign dbg_reg_x    = reg_x;
+    assign dbg_reg_y    = reg_y;
+    assign dbg_osr      = osr;
+    assign dbg_jmp_page = jmp_page;
+    assign dbg_se0      = pin_se0;
+    assign tx_byte_done = is_out_payload_bit && (osr_bit_cnt == 3'd7);
+    assign rx_byte_done = is_in_payload_bit && !rx_sync_hunting && (isr_bit_cnt == 3'd7);
+
+    // Reserved/unused bits kept for readability
+    wire _unused = &{crc_next_out_in[31:8], 1'b0};
 
 endmodule

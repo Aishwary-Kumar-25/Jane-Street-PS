@@ -2,8 +2,8 @@
 
 This directory contains:
 
-1. **`test.py` + `tb.v`** — Tiny Tapeout cocotb testbench (runs in RTL and gate-level simulation in CI).
-2. **`tb_spi_xsim.sv`, `tb_uart_xsim.sv`, `tb_i2c_xsim.sv`, `tb_fifo_sync_xsim.sv`, `tb_coder_crc_xsim.sv`, `tb_v04_xsim.sv`, `tb_usb_eth_xsim.sv`, `tb_ble_eth64_xsim.sv`** — Standalone self-checking SystemVerilog testbenches covering SPI, UART, I2C, 128x8 FIFOs/IRQ/2-FF sync/resync, line coding + CRC, v0.4 (256x16 IMEM, `OUT 8`/`IN 8`, auto-push/pull, dual engine), **60 MHz USB Low-Speed (1.5 Mbps)** + **10BASE-T Ethernet** (short demo + concurrent NLP), and **v0.6** (**full-packet BLE 1M Advertising Ch 37 TX+RX** with 32-bit Access-Address auto-lock/de-whitening/CRC-24 residue + **exact 64-byte minimum IEEE 802.3 Ethernet MAC frame** + 8b/16b RX sync-word hunt). They run in both **Icarus Verilog** (CI) and **Vivado `xsim`**.
+1. **`test.py` + `tb.v`** — Tiny Tapeout cocotb **60 MHz** testbench (external pins/SPI only; runs in both RTL and CI gate-level simulation `gl_test`). Covers SPI Mode 0 (`0xA5`), `sram_tx` 12-bit count (`read_mode=110`), IEEE 802.3 CRC-32 (`0xCBF43926`) via `host_step`, internal loopback `e1->e0` (`0x9A`) byte transfer (`0xC3`) + sync-word lock (`0xA5`, `read_mode=011`), single-step (`dbg_halt`/`dbg_step`) + telemetry (`0x9B`), and 60 MHz `sram_trace` capture/readback (`0x98..0x99`).
+2. **11 standalone self-checking SystemVerilog testbenches** (RTL-only, hierarchical checks): `tb_spi_xsim.sv`, `tb_uart_xsim.sv`, `tb_i2c_xsim.sv`, `tb_fifo_sync_xsim.sv`, `tb_coder_crc_xsim.sv`, `tb_v04_xsim.sv`, `tb_usb_eth_xsim.sv`, `tb_ble_eth64_xsim.sv`, `tb_sram2k_xsim.sv`, `tb_v08_proto_xsim.sv` (CAN 2.0 bidir stuffing + CRC-15, USB `SE0`, 3-sample glitch filter, `JMP Y--` in both engines), and `tb_v09_trace_dbg_xsim.sv` (512x16 60 MHz trace buffer triggers, internal loopback crossbar `e1->e0`/`e0->e1`, single-step & all 8 telemetry muxes).
 
 ## Running cocotb (Icarus Verilog)
 
@@ -17,25 +17,20 @@ To run gate-level simulation after hardening, copy the generated gate-level netl
 make -B GATES=yes
 ```
 
-To view waveforms:
-
-```sh
-gtkwave tb.fst tb.gtkw
-# or
-surfer tb.fst
-```
-
 ## Running the protocol regression testbenches
 
 ### With Icarus Verilog
 
 ```sh
-for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth ble_eth64; do
+for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth ble_eth64 sram2k v08_proto v09_trace_dbg; do
   tb="tb_${protocol}_xsim"
   iverilog -g2012 -DFUNCTIONAL -DSIM -s "$tb" -o "/tmp/${tb}.vvp" \
-    sram_model/RM_IHPSG13_1P_256x16_c2_bm_bist.v \
+    sram_model/RM_IHPSG13_1P_1024x16_c2_bm_bist.v \
+    sram_model/RM_IHPSG13_1P_512x16_c2_bm_bist.v \
+    sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
     sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v \
-    ../src/project.v ../src/sram_bb.v ../src/host_spi_loader.v ../src/crc_engine.v ../src/sync_fifo.v ../src/proto_engine.v ../src/aux_engine.v "${tb}.sv"
+    ../src/project.v ../src/sram_bb.v ../src/host_spi_loader.v ../src/crc_engine.v \
+    ../src/sram_fifo_2k.v ../src/trace_buffer.v ../src/proto_engine.v ../src/aux_engine.v "${tb}.sv"
   vvp "/tmp/${tb}.vvp"
 done
 ```
@@ -45,25 +40,7 @@ done
 From a Vivado Command Prompt in `test\`:
 
 ```bat
-xvlog -sv -d FUNCTIONAL -d SIM sram_model\RM_IHPSG13_1P_256x16_c2_bm_bist.v sram_model\RM_IHPSG13_1P_core_behavioral_bm_bist.v ..\src\project.v ..\src\sram_bb.v ..\src\host_spi_loader.v ..\src\crc_engine.v ..\src\sync_fifo.v ..\src\proto_engine.v ..\src\aux_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv tb_fifo_sync_xsim.sv tb_coder_crc_xsim.sv tb_v04_xsim.sv tb_usb_eth_xsim.sv tb_ble_eth64_xsim.sv
-xelab work.tb_spi_xsim -s tb_spi_xsim
-xsim tb_spi_xsim -runall
-xelab work.tb_uart_xsim -s tb_uart_xsim
-xsim tb_uart_xsim -runall
-xelab work.tb_i2c_xsim -s tb_i2c_xsim
-xsim tb_i2c_xsim -runall
-xelab work.tb_fifo_sync_xsim -s tb_fifo_sync_xsim
-xsim tb_fifo_sync_xsim -runall
-xelab work.tb_coder_crc_xsim -s tb_coder_crc_xsim
-xsim tb_coder_crc_xsim -runall
-xelab work.tb_v04_xsim -s tb_v04_xsim
-xsim tb_v04_xsim -runall
-xelab work.tb_usb_eth_xsim -s tb_usb_eth_xsim
-xsim tb_usb_eth_xsim -runall
-xelab work.tb_ble_eth64_xsim -s tb_ble_eth64_xsim
-xsim tb_ble_eth64_xsim -runall
+xvlog -sv -d FUNCTIONAL -d SIM sram_model\RM_IHPSG13_1P_1024x16_c2_bm_bist.v sram_model\RM_IHPSG13_1P_512x16_c2_bm_bist.v sram_model\RM_IHPSG13_1P_512x32_c2_bm_bist.v sram_model\RM_IHPSG13_1P_core_behavioral_bm_bist.v ..\src\project.v ..\src\sram_bb.v ..\src\host_spi_loader.v ..\src\crc_engine.v ..\src\sram_fifo_2k.v ..\src\trace_buffer.v ..\src\proto_engine.v ..\src\aux_engine.v tb_spi_xsim.sv tb_uart_xsim.sv tb_i2c_xsim.sv tb_fifo_sync_xsim.sv tb_coder_crc_xsim.sv tb_v04_xsim.sv tb_usb_eth_xsim.sv tb_ble_eth64_xsim.sv tb_sram2k_xsim.sv tb_v08_proto_xsim.sv tb_v09_trace_dbg_xsim.sv
 ```
 
-Note: The standalone `tb_*_xsim.sv` testbenches inspect internal registers via hierarchical references, so they are for RTL simulation only (not gate-level netlists). Also note that Vivado `xsim` can return process exit code `0` even when `$fatal` fires—always check simulator output for `Fatal:` or `ERROR:`.
-
-Both `tb_usb_eth_xsim.sv` and `tb_ble_eth64_xsim.sv` run at **60 MHz** matching the v0.6 target in `info.yaml` (`clock_hz: 60000000`) and `src/config.json` (`CLOCK_PERIOD: 16.6`); physical closure must be confirmed in `gds.yaml`. Note that `test/test.py` (used by `gl_test`) currently drives a 50 MHz clock (`20 ns`) and covers basic `spi.asm` only.
+Then `xelab` + `xsim <snap> -runall` each testbench, scanning stdout for `Fatal:`/`ERROR:`/`FAIL` (Vivado `xsim` can return exit code `0` even on `$fatal`).

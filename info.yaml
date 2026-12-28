@@ -21,7 +21,8 @@ project:
   - "sram_bb.v"
   - "host_spi_loader.v"
   - "crc_engine.v"
-  - "sync_fifo.v"
+  - "sram_fifo_2k.v"
+  - "trace_buffer.v"
   - "proto_engine.v"
   - "aux_engine.v"
 

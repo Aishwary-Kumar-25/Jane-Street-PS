@@ -22,12 +22,12 @@ module host_spi_loader (
     output reg  [1:0]  resync_mode,
     output reg  [15:0] resync_div_reload,
 
-    // Extended engine config & IMEM banking (cmd 0x8B)
-    output reg         imem_bank,
+    // Extended engine config & IMEM banking (cmds 0x8B, 0x96)
+    output reg  [2:0]  imem_bank,
     output reg         auto_push_en,
     output reg         auto_pull_en,
     output reg         cnt_reset,
-    output reg  [1:0]  jmp_page_init,
+    output reg  [3:0]  jmp_page_init,
 
     // Gapless CRC header-skip & auto-append config (cmd 0x8F)
     output reg  [4:0]  crc_skip_bytes,
@@ -35,10 +35,10 @@ module host_spi_loader (
     output reg  [1:0]  crc_append_cnt_m1,
     output reg         crc_auto_reset,
 
-    // Auxiliary Engine 1 config (cmds 0x8B..0x8E)
+    // Auxiliary Engine 1 config (cmds 0x8B..0x8E, 0x96)
     output reg         eng1_en,
     output reg         eng1_shift_lsb,
-    output reg  [7:0]  eng1_start_pc,
+    output reg  [9:0]  eng1_start_pc,
     output reg  [2:0]  eng1_out_pin_sel,
     output reg  [2:0]  eng1_in_pin_sel,
     output reg  [2:0]  eng1_jmp_pin_sel,
@@ -83,6 +83,33 @@ module host_spi_loader (
     output reg         whiten_reset,
     output reg         whiten_auto_skip,
 
+    // Extended protocol primitives (cmd 0x97): CAN bidir stuffing & 3-sample glitch filter
+    output reg         stuff_bidir,
+    output reg         glitch_filter_en,
+
+    // On-chip 512x16 trace buffer / logic analyzer (cmds 0x98..0x99)
+    output reg         trace_arm,
+    output reg         trace_stop,
+    output reg  [2:0]  trace_trig_mode,
+    output reg  [2:0]  trace_trig_pin_sel,
+    output reg  [7:0]  trace_div,
+    output reg         trace_rd_req,
+    output reg  [8:0]  trace_rd_addr,
+    input  wire [15:0] trace_rdata,
+
+    // Internal loopback crossbar (cmd 0x9A)
+    output reg         loop_e0_to_e0,
+    output reg         loop_e0_to_e1,
+    output reg         loop_e1_to_e0,
+    output reg  [7:0]  loop_pin_mask,
+
+    // Telemetry & single-step debug control (cmd 0x9B)
+    output reg         dbg_step,
+    output reg         dbg_halt,
+    output reg         dbg_cnt_clear,
+    output reg  [2:0]  dbg_mux_sel,
+    input  wire [15:0] dbg_word,
+
     // Programmable 1..32-bit RX sync-word / Access-Address correlator (cmds 0x93..0x95)
     output reg  [31:0] rx_sync_word,
     output reg  [4:0]  rx_sync_len_m1,
@@ -91,9 +118,9 @@ module host_spi_loader (
     output reg         rx_sync_auto_arm,
     input  wire        rx_sync_locked,
 
-    // Shared 256x16 instruction memory write port
+    // Shared 1024x16 instruction memory write port
     output reg         imem_we,
-    output reg  [7:0]  imem_addr,
+    output reg  [9:0]  imem_addr,
     output reg  [15:0] imem_wdata,
 
     // Legacy direct OSR load + RX fallback
@@ -112,9 +139,10 @@ module host_spi_loader (
     // Status & IRQ control
     input  wire        tx_fifo_empty,
     input  wire        tx_fifo_full,
+    input  wire [11:0] tx_fifo_count,
     input  wire        rx_fifo_empty,
     input  wire        rx_fifo_full,
-    input  wire [7:0]  rx_fifo_count,
+    input  wire [11:0] rx_fifo_count,
     input  wire        tx_ovf,
     input  wire        rx_ovf,
     input  wire        irq_sw,
@@ -133,8 +161,9 @@ module host_spi_loader (
     reg irq_en_sw;
     reg irq_en_ovf;
 
-    // MISO readback mux selector (cmd 0x8A[13:11])
+    // MISO readback mux selector (cmd 0x8A[13:11]) & debug/trace mux (cmd 0x9B[6])
     reg [2:0] read_mode;
+    reg       read_dbg_not_trace;
 
     wire cs_active  = ~cs_sync[1];
     wire cs_falling = cs_sync[2] & ~cs_sync[1];
@@ -169,16 +198,20 @@ module host_spi_loader (
     };
 
     // Return RX FIFO head byte when available; otherwise fall back to legacy ISR byte
-    wire [7:0] readback_byte = rx_fifo_empty ? rx_data : rx_fifo_rdata;
+    wire [7:0] readback_byte     = rx_fifo_empty ? rx_data : rx_fifo_rdata;
+    wire [7:0] rx_fifo_count_sat = (rx_fifo_count > 12'd255) ? 8'hFF : rx_fifo_count[7:0];
 
     reg [23:0] miso_load_val;
     always @(*) begin
         case (read_mode)
             3'b001:  miso_load_val = {crc_out[15:0],  status_byte};
             3'b010:  miso_load_val = {crc_out[31:16], status_byte};
-            3'b011:  miso_load_val = {6'd0, rx_sync_locked, line_err, status_byte, rx_fifo_count};
-            3'b100:  miso_load_val = {eng1_rx_data,   status_byte, rx_fifo_count};
-            default: miso_load_val = {readback_byte,  status_byte, rx_fifo_count};
+            3'b011:  miso_load_val = {6'd0, rx_sync_locked, line_err, status_byte, rx_fifo_count_sat};
+            3'b100:  miso_load_val = {eng1_rx_data,   status_byte, rx_fifo_count_sat};
+            3'b101:  miso_load_val = {4'd0, rx_fifo_count, status_byte};
+            3'b110:  miso_load_val = {4'd0, tx_fifo_count, status_byte};
+            3'b111:  miso_load_val = {read_dbg_not_trace ? dbg_word : trace_rdata, status_byte};
+            default: miso_load_val = {readback_byte,  status_byte, rx_fifo_count_sat};
         endcase
     end
 
@@ -201,18 +234,18 @@ module host_spi_loader (
             sync_bypass       <= 1'b0;
             resync_mode       <= 2'b00;
             resync_div_reload <= 16'd0;
-            imem_bank         <= 1'b0;
+            imem_bank         <= 3'd0;
             auto_push_en      <= 1'b0;
             auto_pull_en      <= 1'b0;
             cnt_reset         <= 1'b0;
-            jmp_page_init     <= 2'd0;
+            jmp_page_init     <= 4'd0;
             crc_skip_bytes    <= 5'd0;
             crc_auto_en       <= 1'b0;
             crc_append_cnt_m1 <= 2'd0;
             crc_auto_reset    <= 1'b0;
             eng1_en           <= 1'b0;
             eng1_shift_lsb    <= 1'b0;
-            eng1_start_pc     <= 8'd128;
+            eng1_start_pc     <= 10'd128;
             eng1_out_pin_sel  <= 3'd4;
             eng1_in_pin_sel   <= 3'd5;
             eng1_jmp_pin_sel  <= 3'd5;
@@ -247,6 +280,24 @@ module host_spi_loader (
             whiten_rx_en      <= 1'b0;
             whiten_reset      <= 1'b0;
             whiten_auto_skip  <= 1'b0;
+            stuff_bidir       <= 1'b0;
+            glitch_filter_en  <= 1'b0;
+            trace_arm          <= 1'b0;
+            trace_stop         <= 1'b0;
+            trace_trig_mode    <= 3'd0;
+            trace_trig_pin_sel <= 3'd0;
+            trace_div          <= 8'd0;
+            trace_rd_req       <= 1'b0;
+            trace_rd_addr      <= 9'd0;
+            loop_e0_to_e0      <= 1'b0;
+            loop_e0_to_e1      <= 1'b0;
+            loop_e1_to_e0      <= 1'b0;
+            loop_pin_mask      <= 8'd0;
+            dbg_step           <= 1'b0;
+            dbg_halt           <= 1'b0;
+            dbg_cnt_clear      <= 1'b0;
+            dbg_mux_sel        <= 3'd0;
+            read_dbg_not_trace <= 1'b0;
             rx_sync_word      <= 32'd0;
             rx_sync_len_m1    <= 5'd31;
             rx_sync_en        <= 1'b0;
@@ -254,7 +305,7 @@ module host_spi_loader (
             rx_sync_auto_arm  <= 1'b0;
             read_mode         <= 3'b000;
             imem_we           <= 1'b0;
-            imem_addr         <= 8'd0;
+            imem_addr         <= 10'd0;
             imem_wdata        <= 16'd0;
             tx_load           <= 1'b0;
             tx_data           <= 8'd0;
@@ -286,6 +337,11 @@ module host_spi_loader (
             eng1_tx_load    <= 1'b0;
             crc_init_strobe <= 1'b0;
             crc_host_step   <= 1'b0;
+            trace_arm       <= 1'b0;
+            trace_stop      <= 1'b0;
+            trace_rd_req    <= 1'b0;
+            dbg_step        <= 1'b0;
+            dbg_cnt_clear   <= 1'b0;
 
             // Synchronize SPI inputs
             cs_sync   <= {cs_sync[1:0], spi_cs_n};
@@ -302,7 +358,7 @@ module host_spi_loader (
                     rx_shift <= {rx_shift[21:0], mosi_bit};
                     if (bit_cnt == 5'd23) begin
                         bit_cnt <= 5'd0;
-                        // 0x00..0x7F: Write shared 256x16 IMEM at {imem_bank, frame_cmd[6:0]}
+                        // 0x00..0x7F: Write shared 1024x16 IMEM at {imem_bank[2:0], frame_cmd[6:0]}
                         if (frame_cmd[7] == 1'b0) begin
                             imem_we    <= 1'b1;
                             imem_addr  <= {imem_bank, frame_cmd[6:0]};
@@ -368,14 +424,14 @@ module host_spi_loader (
                                     read_mode         <= frame_data[13:11];
                                 end
                                 8'h8B: begin
-                                    imem_bank      <= frame_data[0];
-                                    auto_push_en   <= frame_data[1];
-                                    auto_pull_en   <= frame_data[2];
-                                    cnt_reset      <= frame_data[3];
-                                    jmp_page_init  <= frame_data[5:4];
-                                    eng1_en        <= frame_data[6];
-                                    eng1_shift_lsb <= frame_data[7];
-                                    eng1_start_pc  <= frame_data[15:8];
+                                    imem_bank[0]       <= frame_data[0];
+                                    auto_push_en       <= frame_data[1];
+                                    auto_pull_en       <= frame_data[2];
+                                    cnt_reset          <= frame_data[3];
+                                    jmp_page_init[1:0] <= frame_data[5:4];
+                                    eng1_en            <= frame_data[6];
+                                    eng1_shift_lsb     <= frame_data[7];
+                                    eng1_start_pc[7:0] <= frame_data[15:8];
                                 end
                                 8'h8C: begin
                                     eng1_out_pin_sel  <= frame_data[2:0];
@@ -416,6 +472,45 @@ module host_spi_loader (
                                     rx_sync_en       <= frame_data[5];
                                     rx_sync_reset    <= frame_data[6];
                                     rx_sync_auto_arm <= frame_data[7];
+                                end
+                                8'h96: begin
+                                    // 0x96: Extended 1024x16 IMEM bank / 4-bit page / 10-bit eng1_start_pc
+                                    imem_bank          <= frame_data[2:0];
+                                    jmp_page_init      <= frame_data[6:3];
+                                    eng1_start_pc[9:8] <= frame_data[8:7];
+                                end
+                                8'h97: begin
+                                    // 0x97: Extended protocol primitives (CAN bidir stuffing, glitch filter)
+                                    stuff_bidir      <= frame_data[0];
+                                    glitch_filter_en <= frame_data[1];
+                                end
+                                8'h98: begin
+                                    // 0x98: Trace buffer config / arm / stop
+                                    trace_arm          <= frame_data[0];
+                                    trace_stop         <= frame_data[1];
+                                    trace_trig_mode    <= frame_data[4:2];
+                                    trace_trig_pin_sel <= frame_data[7:5];
+                                    trace_div          <= frame_data[15:8];
+                                end
+                                8'h99: begin
+                                    // 0x99: Trace buffer readback address (launches 1-cycle SRAM read)
+                                    trace_rd_addr <= frame_data[8:0];
+                                    trace_rd_req  <= 1'b1;
+                                end
+                                8'h9A: begin
+                                    // 0x9A: Internal loopback crossbar config
+                                    loop_e0_to_e0 <= frame_data[0];
+                                    loop_e0_to_e1 <= frame_data[1];
+                                    loop_e1_to_e0 <= frame_data[2];
+                                    loop_pin_mask <= frame_data[10:3];
+                                end
+                                8'h9B: begin
+                                    // 0x9B: Telemetry & single-step debug control
+                                    dbg_step           <= frame_data[0];
+                                    dbg_halt           <= frame_data[1];
+                                    dbg_cnt_clear      <= frame_data[2];
+                                    dbg_mux_sel        <= frame_data[5:3];
+                                    read_dbg_not_trace <= frame_data[6];
                                 end
                                 default: ;
                             endcase

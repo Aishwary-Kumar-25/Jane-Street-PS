@@ -402,7 +402,7 @@ module tb_coder_crc_xsim;
 
         // Set up exact pre-collision state via non-blocking-safe force/release, then pulse coder_reset on OP_IN cycle
         @(negedge clk);
-        force dut.u_engine.pc = 8'd0;
+        force dut.u_engine.pc = 10'd0;
         force dut.u_engine.manch_rx_phase = 1'b1;
         force dut.u_engine.manch_rx_first = 1'b0;
         #1;
@@ -429,7 +429,7 @@ module tb_coder_crc_xsim;
             dut.u_engine.nrzi_rx_prev !== 1'b1 ||
             dut.u_engine.ones_cnt_tx !== 3'd0 ||
             dut.u_engine.ones_cnt_rx !== 3'd0 ||
-            dut.u_engine.pc !== 8'd0)
+            dut.u_engine.pc !== 10'd0)
             $fatal(1, "coder_reset collision failed: err=%b mph=%b first=%b tx=%b rx=%b pc=%0d",
                    dut.u_engine.line_err, dut.u_engine.manch_rx_phase, dut.u_engine.manch_rx_first,
                    dut.u_engine.nrzi_tx_state, dut.u_engine.nrzi_rx_prev, dut.u_engine.pc);
@@ -446,19 +446,19 @@ module tb_coder_crc_xsim;
         @(negedge clk);
         release dut.rx_fifo_push;
         release dut.rx_fifo_wdata;
-        if (dut.u_rx_fifo.count !== 5'd1)
+        if (dut.u_rx_fifo.count !== 12'd1)
             $fatal(1, "Test 9 setup failed: expected rx_fifo count=1");
 
         // Select read_mode=001 (CRC low), then send 0x86 -> must NOT pop 0x5E
         send_frame(8'h8A, 16'h086F);
         send_frame(8'h86, 16'h0000);
-        if (dut.u_rx_fifo.count !== 5'd1)
+        if (dut.u_rx_fifo.count !== 12'd1)
             $fatal(1, "0x86 popped RX FIFO while read_mode=001 (count=%0d)", dut.u_rx_fifo.count);
 
         // Restore read_mode=000 -> 0x86 now pops 0x5E cleanly
         send_frame(8'h8A, 16'h006F);
         spi_xfer_24(8'h86, 16'h0000, rd_hi16, rd_st8);
-        if (rd_hi16[15:8] !== 8'h5E || dut.u_rx_fifo.count !== 8'd0)
+        if (rd_hi16[15:8] !== 8'h5E || dut.u_rx_fifo.count !== 12'd0)
             $fatal(1, "Expected 0x5E popped after restoring read_mode=000, got %02h count=%0d",
                    rd_hi16[15:8], dut.u_rx_fifo.count);
         $display("  [OK] Test 9: 0x86 blocked when read_mode != 000 (byte preserved)");

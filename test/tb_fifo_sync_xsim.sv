@@ -151,7 +151,7 @@ module tb_fifo_sync_xsim;
         send_frame(8'h81, 16'h0002); // clk_div = 2 (3 clks/tick)
         send_frame(8'h80, 16'h06C9); // en=1, MSB-first, out=1, in=3, jmp=3, sync_bypass=0
         repeat (40) @(posedge clk);
-        if (dut.u_engine.pc !== 8'd2)
+        if (dut.u_engine.pc !== 10'd2)
             $fatal(1, "Engine did not stall at PULL BLOCK (PC=%0d)", dut.u_engine.pc);
 
         // Push 4 bytes into TX FIFO; engine should wake up and loop them all back
@@ -184,10 +184,10 @@ module tb_fifo_sync_xsim;
             $fatal(1, "HOST_IRQ did not clear after draining RX FIFO and clearing irq_sw");
 
         // ============================================================
-        // TEST 2: TX FIFO overflow detection + clear (128x8 FIFO)
+        // TEST 2: TX FIFO overflow detection + clear (2048x8 SRAM FIFO)
         // ============================================================
         send_frame(8'h80, 16'h06C8); // Pause engine (en=0)
-        for (i = 0; i < 129; i = i + 1)
+        for (i = 0; i < 2049; i = i + 1)
             send_frame(8'h83, {8'h00, i[7:0]});
 
         spi_xfer_24(8'hFF, 16'h0000, miso_byte, status_byte, count_byte);
@@ -263,7 +263,7 @@ module tb_fifo_sync_xsim;
         // Enable and check OSR gets 0x11 -> 0x22 -> 0x33 sequentially, then halts at PC=3
         send_frame(8'h80, 16'h06C9);
         repeat (20) @(posedge clk);
-        if (dut.u_engine.pc !== 8'd3)
+        if (dut.u_engine.pc !== 10'd3)
             $fatal(1, "Back-to-back PULL did not reach halt PC=3 (PC=%0d)", dut.u_engine.pc);
         if (dut.u_engine.osr !== 8'h33)
             $fatal(1, "Back-to-back PULL final OSR expected 33, got %02h", dut.u_engine.osr);
@@ -280,8 +280,8 @@ module tb_fifo_sync_xsim;
         send_frame(8'h02, 16'h0002); // JMP 2 (halt)
         send_frame(8'h81, 16'h0000); // clk_div = 0
 
-        // Seed 127 entries using forced writes inside testbench to test 128-deep boundary precisely
-        for (i = 0; i < 127; i = i + 1) begin
+        // Seed 2047 entries using forced writes inside testbench to test 2048-deep SRAM boundary precisely
+        for (i = 0; i < 2047; i = i + 1) begin
             @(negedge clk);
             force dut.rx_fifo_push  = 1'b1;
             force dut.rx_fifo_wdata = i[7:0];
@@ -290,13 +290,13 @@ module tb_fifo_sync_xsim;
         @(negedge clk);
         release dut.rx_fifo_push;
         release dut.rx_fifo_wdata;
-        if (dut.u_rx_fifo.count !== 8'd127)
-            $fatal(1, "Expected RX FIFO count=127 before boundary test, got %0d", dut.u_rx_fifo.count);
+        if (dut.u_rx_fifo.count !== 12'd2047)
+            $fatal(1, "Expected RX FIFO count=2047 before boundary test, got %0d", dut.u_rx_fifo.count);
 
-        // Enable engine: 1st PUSH fills slot 128; 2nd PUSH BLOCK MUST stall at PC=1 without rx_ovf!
+        // Enable engine: 1st PUSH fills slot 2048; 2nd PUSH BLOCK MUST stall at PC=1 without rx_ovf!
         send_frame(8'h80, 16'h06C9);
         repeat (20) @(posedge clk);
-        if (dut.u_engine.pc !== 8'd1)
+        if (dut.u_engine.pc !== 10'd1)
             $fatal(1, "2nd back-to-back PUSH BLOCK failed to stall at PC=1 (PC=%0d)", dut.u_engine.pc);
         if (dut.u_rx_fifo.full !== 1'b1 || dut.u_rx_fifo.overflow !== 1'b0)
             $fatal(1, "RX FIFO boundary failed: full=%b ovf=%b count=%0d",
@@ -323,10 +323,10 @@ module tb_fifo_sync_xsim;
             end
         join
 
-        if (dut.u_rx_fifo.count !== 8'd1)
+        if (dut.u_rx_fifo.count !== 12'd1)
             $fatal(1, "0x86 race bug: mid-frame pushed byte was lost (count=%0d)", dut.u_rx_fifo.count);
         spi_xfer_24(8'h86, 16'h0000, miso_byte, status_byte, count_byte);
-        if (miso_byte !== 8'hAB || dut.u_rx_fifo.count !== 8'd0)
+        if (miso_byte !== 8'hAB || dut.u_rx_fifo.count !== 12'd0)
             $fatal(1, "Expected 0xAB preserved after empty 0x86, got %02h count=%0d",
                    miso_byte, dut.u_rx_fifo.count);
 
@@ -382,7 +382,7 @@ module tb_fifo_sync_xsim;
         release dut.tx_load;
         release dut.tx_data;
         release dut.en;
-        if (dut.u_engine.osr !== 8'h77 || dut.u_tx_fifo.count !== 8'd1)
+        if (dut.u_engine.osr !== 8'h77 || dut.u_tx_fifo.count !== 12'd1)
             $fatal(1, "tx_load + PULL collision dropped byte: osr=%02h tx_count=%0d",
                    dut.u_engine.osr, dut.u_tx_fifo.count);
         $display("PASS: tx_load + PULL collision preserved TX FIFO byte (osr=0x77, count=1)");
