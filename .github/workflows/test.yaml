@@ -34,7 +34,7 @@ jobs:
       - name: Run protocol regression testbenches
         run: |
           set -euo pipefail
-          for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth ble_eth64 sram2k v08_proto v09_trace_dbg; do
+          for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth ble_eth64 sram2k v08_proto v09_trace_dbg gen; do
             testbench="tb_${protocol}_xsim"
             iverilog -g2012 -DFUNCTIONAL -DSIM -s "$testbench" \
               -o "/tmp/${testbench}.vvp" \

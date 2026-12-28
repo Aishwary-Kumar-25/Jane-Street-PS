@@ -28,8 +28,9 @@ module proto_engine (
     input  wire [1:0]  crc_append_cnt_m1, // Number of CRC bytes to append minus 1 (0..3 -> 1..4 bytes)
     input  wire        crc_auto_reset,    // Strobe: reload skip counter, clear append state
 
-    // BLE 7-bit data whitening LFSR config (cmd 0x92, x^7 + x^4 + 1)
+    // 7-bit LFSR data whitening / scrambler config (cmd 0x92, poly cmd 0x9C default 7'h44)
     input  wire [6:0]  whiten_seed,       // LFSR init seed (BLE: {1'b1, ch[5:0]})
+    input  wire [6:0]  whiten_poly,       // Galois LFSR tap mask (default 7'h44 = x^7+x^4+1)
     input  wire        whiten_tx_en,      // Enable TX whitening (pre-line-coding, post-CRC)
     input  wire        whiten_rx_en,      // Enable RX de-whitening (post-line-coding, pre-CRC/ISR)
     input  wire        whiten_reset,      // Strobe: reload TX/RX whitening LFSRs from whiten_seed
@@ -38,6 +39,9 @@ module proto_engine (
     // Extended protocol primitives (cmd 0x97)
     input  wire        stuff_bidir,       // 0=1s-stuffing (USB/HDLC), 1=bidirectional 0/1 stuffing (CAN)
     input  wire        glitch_filter_en,  // 1=3-sample majority voter on synchronized uio_in
+    input  wire [1:0]  pair_match_val,    // 2-pin pattern for WAIT/JMP pair match (default 2'b00 = USB SE0)
+    input  wire        arb_check_en,      // 1=flag arb_lost if engine drove recessive 1 & sampled 0
+    output reg         arb_lost,          // Sticky bus contention/arbitration-loss flag (cleared by coder_reset)
 
     // Programmable 1..32-bit RX sync-word / Access-Address correlator (cmds 0x93..0x95)
     input  wire [31:0] rx_sync_word,      // Target sync word / BLE Access Address
@@ -45,6 +49,7 @@ module proto_engine (
     input  wire        rx_sync_en,        // Hunt for sync word on OP_IN before capturing payload
     input  wire        rx_sync_reset,     // Strobe: clear shift register and disarm rx_sync_locked
     input  wire        rx_sync_auto_arm,  // On match: arm CRC (init+enable) & whitening & reset isr_bit_cnt
+    input  wire        rx_sync_seed_stuff,// 1=seed ones_cnt_rx/last_bit_rx from matched sync bit (e.g. CAN SOF)
     output reg         rx_sync_locked,    // High once sync word matched (cleared by rx_sync_reset)
 
     // Line coder & bit-stuffer configuration (cmd 0x87)
@@ -146,6 +151,7 @@ module proto_engine (
     reg       manch_tx_phase;
     reg       manch_rx_phase;
     reg       manch_rx_first;
+    reg       arb_driving_rec;
     reg       crc_run_en; // Microcode CRC gate (default 1 for v0.3 compatibility; controlled by SET CRC / auto-CRC)
     reg [4:0] crc_skip_rem;
     reg       crc_appending;
@@ -167,7 +173,7 @@ module proto_engine (
     wire [7:0] uio_filt   = (uio_sync2 & uio_sync3) | (uio_sync3 & uio_sync4) | (uio_sync2 & uio_sync4);
     wire [7:0] pin_in     = sync_bypass ? uio_in : (glitch_filter_en ? uio_filt : uio_sync2);
     wire       cur_in_pin = pin_in[in_pin_sel];
-    wire       pin_se0    = (pin_in[in_pin_sel] == 1'b0) && (pin_in[in_pin_sel ^ 3'd1] == 1'b0);
+    wire       pin_se0    = ({pin_in[in_pin_sel ^ 3'd1], pin_in[in_pin_sel]} == pair_match_val);
     wire       in_fall    =  prev_in_pin & ~cur_in_pin;
     wire       in_rise    = ~prev_in_pin &  cur_in_pin;
     wire       resync_hit = (resync_mode[0] & in_fall) | (resync_mode[1] & in_rise);
@@ -195,9 +201,9 @@ module proto_engine (
     wire is_push_op = exec_tick && (opcode == OP_FIFO) && (operand[7] == 1'b0);
     wire is_pull_op = exec_tick && (opcode == OP_FIFO) && (operand[7] == 1'b1);
 
-    // BLE 7-bit whitening LFSR steps (x^7 + x^4 + 1, LSB-first output bit [0])
-    wire [6:0] whiten_tx_next = {1'b0, whiten_tx_lfsr[6:1]} ^ (whiten_tx_lfsr[0] ? 7'h44 : 7'h00);
-    wire [6:0] whiten_rx_next = {1'b0, whiten_rx_lfsr[6:1]} ^ (whiten_rx_lfsr[0] ? 7'h44 : 7'h00);
+    // Programmable 7-bit Galois LFSR scrambler/whitening steps (LSB-first output bit [0])
+    wire [6:0] whiten_tx_next = {1'b0, whiten_tx_lfsr[6:1]} ^ (whiten_tx_lfsr[0] ? whiten_poly : 7'h00);
+    wire [6:0] whiten_rx_next = {1'b0, whiten_rx_lfsr[6:1]} ^ (whiten_rx_lfsr[0] ? whiten_poly : 7'h00);
     wire       tx_whiten_bit  = (whiten_tx_en && whiten_tx_active) ? whiten_tx_lfsr[0] : 1'b0;
     wire       tx_whitened    = out_bit ^ tx_whiten_bit;
 
@@ -320,6 +326,8 @@ module proto_engine (
             rx_sync_bits     <= 6'd0;
             rx_sync_locked   <= 1'b0;
             line_err         <= 1'b0;
+            arb_driving_rec  <= 1'b0;
+            arb_lost         <= 1'b0;
             uio_sync1      <= 8'd0;
             uio_sync2      <= 8'd0;
             uio_sync3      <= 8'd0;
@@ -347,6 +355,8 @@ module proto_engine (
                 manch_rx_phase <= 1'b0;
                 manch_rx_first <= 1'b0;
                 line_err       <= 1'b0;
+                arb_driving_rec <= 1'b0;
+                arb_lost        <= 1'b0;
             end
 
             if (cnt_reset) begin
@@ -403,6 +413,12 @@ module proto_engine (
                     if (delay_cnt != 3'd0) begin
                         delay_cnt <= delay_cnt - 3'd1;
                     end else if (instr_ready) begin
+                        // Generic multi-drop arbitration/contention check (CAN / I2C / 1-Wire)
+                        if (arb_check_en && arb_driving_rec && !cur_in_pin)
+                            arb_lost <= 1'b1;
+                        if (!arb_check_en || (opcode != OP_OUT))
+                            arb_driving_rec <= 1'b0;
+
                         // Side-set: drives uio_out[0] (side_pindirs=0) or uio_oe[0] (side_pindirs=1)
                         if (side_en) begin
                             if (side_pindirs)
@@ -456,6 +472,10 @@ module proto_engine (
                             end
 
                             OP_OUT: begin
+                                // Track recessive output (1) for next-tick arbitration-loss check
+                                if (arb_check_en)
+                                    arb_driving_rec <= tx_line_bit;
+
                                 // Drive primary output pin (or open-drain OE) + optional complementary pair
                                 if (operand[7:5] == 3'b011) begin
                                     uio_oe[out_pin_sel] <= ~tx_line_bit;
@@ -616,7 +636,12 @@ module proto_engine (
                                             rx_sync_bits <= rx_sync_bits + 6'd1;
                                         if (rx_sync_match) begin
                                             rx_sync_locked <= 1'b1;
-                                            ones_cnt_rx    <= 3'd0;
+                                            if (rx_sync_seed_stuff) begin
+                                                ones_cnt_rx <= (stuff_bidir || rx_line_dec_bit) ? 3'd1 : 3'd0;
+                                                last_bit_rx <= rx_line_dec_bit;
+                                            end else begin
+                                                ones_cnt_rx <= 3'd0;
+                                            end
                                             if (rx_sync_auto_arm) begin
                                                 isr_bit_cnt    <= 3'd0;
                                                 whiten_rx_lfsr <= whiten_seed;

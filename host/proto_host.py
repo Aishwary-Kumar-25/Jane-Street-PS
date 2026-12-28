@@ -376,7 +376,11 @@ class ProtoHost:
         )
         self.write(0x92, self._whiten_cfg_shadow | ((1 if reset else 0) << 9))
 
-    def configure_rx_sync(self, word, length_bits=32, enable=True, auto_arm=True, reset=True):
+    def set_whiten_poly(self, poly=0x44):
+        """Set 7-bit Galois LFSR scrambler polynomial (cmd 0x9C; default 0x44 = BLE x^7+x^4+1)."""
+        self.write(0x9C, poly & 0x7F)
+
+    def configure_rx_sync(self, word, length_bits=32, enable=True, auto_arm=True, seed_stuff=False, reset=True):
         self.write(0x93, word & 0xFFFF)
         self.write(0x94, (word >> 16) & 0xFFFF)
         val = (
@@ -384,6 +388,7 @@ class ProtoHost:
             | ((1 if enable else 0) << 5)
             | ((1 if reset else 0) << 6)
             | ((1 if auto_arm else 0) << 7)
+            | ((1 if seed_stuff else 0) << 8)
         )
         self.write(0x95, val)
         if reset:
@@ -399,9 +404,17 @@ class ProtoHost:
         nrzi_init=False,
         stuff_bidir=False,
         glitch_filter=False,
+        pair_match=0,
+        arb_check=False,
         coder_reset=True,
     ):
-        self.write(0x97, (1 if stuff_bidir else 0) | ((1 if glitch_filter else 0) << 1))
+        ext97 = (
+            (1 if stuff_bidir else 0)
+            | ((1 if glitch_filter else 0) << 1)
+            | ((pair_match & 0x3) << 9)
+            | ((1 if arb_check else 0) << 11)
+        )
+        self.write(0x97, ext97)
         self._coder_cfg_shadow = (
             (self._coder_cfg_shadow & 0xFC00)
             | (line_mode & 0x3)
@@ -507,10 +520,16 @@ class ProtoHost:
         return (d << 8) | s
 
     def read_flags(self):
-        """Return dict with rx_sync_locked, line_err, status_byte, rx_count_sat."""
+        """Return dict with arb_lost, rx_sync_locked, line_err, status_byte, rx_count_sat."""
         self._set_read_mode(READ_FLAGS)
         d, s, c = self.nop_read()
-        return {"rx_sync_locked": bool(d & 2), "line_err": bool(d & 1), "status": s, "rx_count_sat": c}
+        return {
+            "arb_lost": bool(d & 4),
+            "rx_sync_locked": bool(d & 2),
+            "line_err": bool(d & 1),
+            "status": s,
+            "rx_count_sat": c,
+        }
 
 
 def _self_test():
@@ -546,6 +565,14 @@ def _self_test():
     h.configure_engine1(en=True, start_pc=0x280, pin_mask=0x10)
     assert (h._engine_cfg_shadow & 0x35) == 0x35, hex(h._engine_cfg_shadow)  # bank0=1, auto_pull=1, page=3
     assert (h._imem_ext_shadow & 0x1FF) == (5 | (15 << 3) | (2 << 7)), hex(h._imem_ext_shadow)
+    # 2c) Generalized primitives (0x9C whiten_poly, 0x97 pair_match/arb_check, 0x95 seed_stuff)
+    frames.clear()
+    h.set_whiten_poly(0x60)
+    h.configure_coder(pair_match=3, arb_check=True)
+    h.configure_rx_sync(0x0, length_bits=1, enable=True, seed_stuff=True, reset=False)
+    assert (0x9C, 0x0060) in frames
+    assert (0x97, 0x0E00) in frames
+    assert (0x95, 0x01A0) in frames
     # 3) Loopback, trace dump, debug telemetry decoding
     h.set_loopback(e1_to_e0=True, pin_mask=0x10)
     assert (0x9A, 0x0084) in frames
@@ -554,9 +581,9 @@ def _self_test():
     mock_rx[:] = [0xAB, 0xCD, 0x00]
     assert h.trace_read_word(5) == 0xABCD
     assert h.dbg_read(DBG_XY) == 0xABCD
-    mock_rx[:] = [0x02, 0x55, 0x07]
+    mock_rx[:] = [0x06, 0x55, 0x07]
     fl = h.read_flags()
-    assert fl["rx_sync_locked"] is True and fl["line_err"] is False and fl["rx_count_sat"] == 7
+    assert fl["arb_lost"] is True and fl["rx_sync_locked"] is True and fl["line_err"] is False and fl["rx_count_sat"] == 7
     mock_rx[:] = [0x05, 0xAA, 0x00]
     assert h.rx_fifo_count() == 0x05AA
     assert h.tx_fifo_count() == 0x05AA

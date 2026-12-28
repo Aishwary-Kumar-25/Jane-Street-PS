@@ -83,9 +83,15 @@ module host_spi_loader (
     output reg         whiten_reset,
     output reg         whiten_auto_skip,
 
-    // Extended protocol primitives (cmd 0x97): CAN bidir stuffing & 3-sample glitch filter
+    // Extended protocol primitives (cmd 0x97): CAN bidir stuffing, glitch filter, 2-pin match & arb detect
     output reg         stuff_bidir,
     output reg         glitch_filter_en,
+    output reg  [1:0]  pair_match_val,
+    output reg         arb_check_en,
+    input  wire        arb_lost,
+
+    // Programmable 7-bit LFSR scrambler/whitening polynomial (cmd 0x9C, reset = 7'h44 BLE)
+    output reg  [6:0]  whiten_poly,
 
     // On-chip 512x16 trace buffer / logic analyzer (cmds 0x98..0x99)
     output reg         trace_arm,
@@ -116,6 +122,7 @@ module host_spi_loader (
     output reg         rx_sync_en,
     output reg         rx_sync_reset,
     output reg         rx_sync_auto_arm,
+    output reg         rx_sync_seed_stuff,
     input  wire        rx_sync_locked,
 
     // Shared 1024x16 instruction memory write port
@@ -206,7 +213,7 @@ module host_spi_loader (
         case (read_mode)
             3'b001:  miso_load_val = {crc_out[15:0],  status_byte};
             3'b010:  miso_load_val = {crc_out[31:16], status_byte};
-            3'b011:  miso_load_val = {6'd0, rx_sync_locked, line_err, status_byte, rx_fifo_count_sat};
+            3'b011:  miso_load_val = {5'd0, arb_lost, rx_sync_locked, line_err, status_byte, rx_fifo_count_sat};
             3'b100:  miso_load_val = {eng1_rx_data,   status_byte, rx_fifo_count_sat};
             3'b101:  miso_load_val = {4'd0, rx_fifo_count, status_byte};
             3'b110:  miso_load_val = {4'd0, tx_fifo_count, status_byte};
@@ -282,6 +289,9 @@ module host_spi_loader (
             whiten_auto_skip  <= 1'b0;
             stuff_bidir       <= 1'b0;
             glitch_filter_en  <= 1'b0;
+            pair_match_val    <= 2'b00; // Default 2'b00 = USB SE0 for backward compatibility
+            arb_check_en      <= 1'b0;
+            whiten_poly       <= 7'h44; // Default x^7 + x^4 + 1 (BLE) for backward compatibility
             trace_arm          <= 1'b0;
             trace_stop         <= 1'b0;
             trace_trig_mode    <= 3'd0;
@@ -301,8 +311,9 @@ module host_spi_loader (
             rx_sync_word      <= 32'd0;
             rx_sync_len_m1    <= 5'd31;
             rx_sync_en        <= 1'b0;
-            rx_sync_reset     <= 1'b0;
-            rx_sync_auto_arm  <= 1'b0;
+            rx_sync_reset      <= 1'b0;
+            rx_sync_auto_arm   <= 1'b0;
+            rx_sync_seed_stuff <= 1'b0;
             read_mode         <= 3'b000;
             imem_we           <= 1'b0;
             imem_addr         <= 10'd0;
@@ -468,10 +479,11 @@ module host_spi_loader (
                                 8'h94: rx_sync_word[31:16] <= frame_data;
                                 8'h95: begin
                                     // 0x95: RX sync-word / Access-Address correlator config
-                                    rx_sync_len_m1   <= frame_data[4:0];
-                                    rx_sync_en       <= frame_data[5];
-                                    rx_sync_reset    <= frame_data[6];
-                                    rx_sync_auto_arm <= frame_data[7];
+                                    rx_sync_len_m1     <= frame_data[4:0];
+                                    rx_sync_en         <= frame_data[5];
+                                    rx_sync_reset      <= frame_data[6];
+                                    rx_sync_auto_arm   <= frame_data[7];
+                                    rx_sync_seed_stuff <= frame_data[8];
                                 end
                                 8'h96: begin
                                     // 0x96: Extended 1024x16 IMEM bank / 4-bit page / 10-bit eng1_start_pc
@@ -480,9 +492,11 @@ module host_spi_loader (
                                     eng1_start_pc[9:8] <= frame_data[8:7];
                                 end
                                 8'h97: begin
-                                    // 0x97: Extended protocol primitives (CAN bidir stuffing, glitch filter)
+                                    // 0x97: Extended protocol primitives (CAN bidir stuffing, glitch filter, 2-pin match, arb detect)
                                     stuff_bidir      <= frame_data[0];
                                     glitch_filter_en <= frame_data[1];
+                                    pair_match_val   <= frame_data[10:9];
+                                    arb_check_en     <= frame_data[11];
                                 end
                                 8'h98: begin
                                     // 0x98: Trace buffer config / arm / stop
@@ -511,6 +525,10 @@ module host_spi_loader (
                                     dbg_cnt_clear      <= frame_data[2];
                                     dbg_mux_sel        <= frame_data[5:3];
                                     read_dbg_not_trace <= frame_data[6];
+                                end
+                                8'h9C: begin
+                                    // 0x9C: Programmable 7-bit LFSR scrambler polynomial (reset = 7'h44)
+                                    whiten_poly <= frame_data[6:0];
                                 end
                                 default: ;
                             endcase

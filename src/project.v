@@ -96,9 +96,13 @@ module tt_um_electronics_club_iitk (
     wire        whiten_reset;
     wire        whiten_auto_skip;
 
-    // Extended protocol primitives (cmd 0x97)
+    // Extended protocol primitives (cmd 0x97) & programmable scrambler poly (cmd 0x9C)
     wire        stuff_bidir;
     wire        glitch_filter_en;
+    wire [1:0]  pair_match_val;
+    wire        arb_check_en;
+    wire        arb_lost;
+    wire [6:0]  whiten_poly;
 
     // On-chip 512x16 trace buffer / logic analyzer (cmds 0x98..0x99)
     wire        trace_arm;
@@ -147,6 +151,7 @@ module tt_um_electronics_club_iitk (
     wire        rx_sync_en;
     wire        rx_sync_reset;
     wire        rx_sync_auto_arm;
+    wire        rx_sync_seed_stuff;
     wire        rx_sync_locked;
 
     wire        crc_bit_en  = crc_host_step | crc_eng_bit_en;
@@ -264,6 +269,10 @@ module tt_um_electronics_club_iitk (
         .whiten_auto_skip  (whiten_auto_skip),
         .stuff_bidir       (stuff_bidir),
         .glitch_filter_en  (glitch_filter_en),
+        .pair_match_val    (pair_match_val),
+        .arb_check_en      (arb_check_en),
+        .arb_lost          (arb_lost),
+        .whiten_poly       (whiten_poly),
         .trace_arm         (trace_arm),
         .trace_stop        (trace_stop),
         .trace_trig_mode   (trace_trig_mode),
@@ -286,6 +295,7 @@ module tt_um_electronics_club_iitk (
         .rx_sync_en        (rx_sync_en),
         .rx_sync_reset     (rx_sync_reset),
         .rx_sync_auto_arm  (rx_sync_auto_arm),
+        .rx_sync_seed_stuff(rx_sync_seed_stuff),
         .rx_sync_locked    (rx_sync_locked),
         .imem_we           (imem_we),
         .imem_addr         (imem_addr),
@@ -635,11 +645,16 @@ module tt_um_electronics_club_iitk (
         .whiten_auto_skip  (whiten_auto_skip),
         .stuff_bidir       (stuff_bidir),
         .glitch_filter_en  (glitch_filter_en),
+        .pair_match_val    (pair_match_val),
+        .arb_check_en      (arb_check_en),
+        .arb_lost          (arb_lost),
+        .whiten_poly       (whiten_poly),
         .rx_sync_word      (rx_sync_word),
         .rx_sync_len_m1    (rx_sync_len_m1),
         .rx_sync_en        (rx_sync_en),
         .rx_sync_reset     (rx_sync_reset),
         .rx_sync_auto_arm  (rx_sync_auto_arm),
+        .rx_sync_seed_stuff(rx_sync_seed_stuff),
         .rx_sync_locked    (rx_sync_locked),
         .line_mode         (line_mode),
         .coder_inv         (coder_inv),
