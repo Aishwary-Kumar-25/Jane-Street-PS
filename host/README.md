@@ -1,6 +1,6 @@
 # RP2350 Host Driver (`host/proto_host.py`)
 
-MicroPython / CPython driver for controlling `tt_um_electronics_club_iitk` (**v1.0**, 60 MHz nominal clock) over 24-bit SPI Mode 0 (`ui[0]=HOST_CS_N`, `ui[1]=HOST_SCLK`, `ui[2]=HOST_MOSI`, `uo[0]=HOST_MISO`).
+MicroPython / CPython driver for controlling `tt_um_electronics_club_iitk` (**v1.1**, 60 MHz nominal clock) over 24-bit SPI Mode 0 (`ui[0]=HOST_CS_N`, `ui[1]=HOST_SCLK`, `ui[2]=HOST_MOSI`, `uo[0]=HOST_MISO`).
 
 ## Quick Start (RP2350 / Tiny Tapeout Demo Board)
 

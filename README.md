@@ -2,7 +2,7 @@
 
 # Protocol Emulator ASIC (Tiny Tapeout IHP CMOS5L)
 
-A general-purpose, reprogrammable protocol emulator ASIC (**v1.0**, 60 MHz nominal, `7 KB` hard SRAM) designed for the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) on Tiny Tapeout (`8x4` tiles, IHP 130 nm CMOS5L).
+A general-purpose, reprogrammable protocol emulator ASIC (**v1.1**, 60 MHz nominal, `7 KB` hard SRAM) designed for the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) on Tiny Tapeout (`8x4` tiles, IHP 130 nm CMOS5L).
 
 - [Project Datasheet / Architecture Details](docs/info.md)
 - [RP2350 Host Driver](host/README.md)
@@ -42,4 +42,4 @@ python host/proto_host.py --self-test
 cd test && make clean && make
 ```
 
-> Note: Physical **v1.0** 60 MHz timing/power/area closure awaits the next `gds.yaml` CI run; the prior v0.6 60 MHz flop-FIFO build closed all 3 corners (`+3.0625 ns` slow-corner slack, `13.8 mW`, DRC/LVS/precheck 10/10 clean). The `fpga` workflow badge shows `no status` because `.github/workflows/fpga.yaml` is set to `branches: none` by default (manual `workflow_dispatch` only).
+> Verified **v1.1** silicon build (`gds`, `precheck` 10/10, `gl_test` @ 60 MHz, `viewer` all green): **74/74 steps**, `0` DRC / `0` LVS / `0` antennas, **`+1.1083 ns`** slow setup slack (~64.5 MHz est. max), **`+0.0968 ns`** fast hold slack, **`7.81 mW` typ** (`6.24 mW` slow, `−43.4%` vs. v0.6), **`0.183/0.187 mV`** worst IR drop, **`39.1%` total** / `20.4%` stdcell / `18.54%` routing utilization, `680,986 µm` wire length, `1,166` FFs (`12,737` cells excl. fill/tap). The `fpga` workflow badge shows `no status` because `.github/workflows/fpga.yaml` is set to `branches: none` by default (manual `workflow_dispatch` only).
