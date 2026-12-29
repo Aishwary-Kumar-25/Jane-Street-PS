@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v sram_bb.v host_spi_loader.v crc_engine.v sram_fifo_2k.v trace_buffer.v proto_engine.v aux_engine.v
+PROJECT_SOURCES = project.v sram_bb.v host_spi_loader.v crc_engine.v sram_fifo_2k.v trace_buffer.v pattern_timer.v proto_engine.v aux_engine.v
 
 # Behavioural models of the IHP SRAM macros (RTL and gate-level simulation).
 # -DSIM skips the blackbox declarations in src/sram_bb.v.

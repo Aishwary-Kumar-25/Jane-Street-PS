@@ -114,7 +114,28 @@ module host_spi_loader (
     output reg         dbg_halt,
     output reg         dbg_cnt_clear,
     output reg  [2:0]  dbg_mux_sel,
+    output reg         dbg_ext_sel,
     input  wire [15:0] dbg_word,
+
+    // Hardware pattern matcher / frame filter (cmds 0x9D..0xA1)
+    output reg  [31:0] pat_val,
+    output reg  [31:0] pat_mask,
+    output reg  [1:0]  pat_len_m1,
+    output reg         pat_en,
+    output reg         pat_clr,
+    output reg         pat_trig_en,
+    input  wire        pat_hit,
+
+    // 24-bit programmable protocol timer / timeout watchdog (cmds 0xA2..0xA3)
+    output reg  [23:0] timer_reload,
+    output reg         timer_en,
+    output reg         timer_start,
+    output reg         timer_auto_reload,
+    output reg         timer_rst_on_act,
+    output reg         timer_clr,
+    output reg         timer_trig_en,
+    input  wire        timer_done,
+    input  wire        timer_running,
 
     // Programmable 1..32-bit RX sync-word / Access-Address correlator (cmds 0x93..0x95)
     output reg  [31:0] rx_sync_word,
@@ -162,11 +183,13 @@ module host_spi_loader (
     reg [2:0] sclk_sync;
     reg [1:0] mosi_sync;
 
-    // IRQ enable mask (cmd 0x84)
+    // IRQ enable mask (cmd 0x84, 0xA1, 0xA3)
     reg irq_en_rx_ne;
     reg irq_en_tx_empty;
     reg irq_en_sw;
     reg irq_en_ovf;
+    reg pat_irq_en;
+    reg timer_irq_en;
 
     // MISO readback mux selector (cmd 0x8A[13:11]) & debug/trace mux (cmd 0x9B[6])
     reg [2:0] read_mode;
@@ -191,7 +214,9 @@ module host_spi_loader (
     assign host_irq = (irq_en_rx_ne    & ~rx_fifo_empty) |
                       (irq_en_tx_empty &  tx_fifo_empty) |
                       (irq_en_sw       &  irq_sw)        |
-                      (irq_en_ovf      & (tx_ovf | rx_ovf));
+                      (irq_en_ovf      & (tx_ovf | rx_ovf)) |
+                      (pat_irq_en      &  pat_hit)       |
+                      (timer_irq_en    &  timer_done);
 
     wire [7:0] status_byte = {
         rx_ovf,
@@ -213,7 +238,7 @@ module host_spi_loader (
         case (read_mode)
             3'b001:  miso_load_val = {crc_out[15:0],  status_byte};
             3'b010:  miso_load_val = {crc_out[31:16], status_byte};
-            3'b011:  miso_load_val = {5'd0, arb_lost, rx_sync_locked, line_err, status_byte, rx_fifo_count_sat};
+            3'b011:  miso_load_val = {2'd0, timer_running, timer_done, pat_hit, arb_lost, rx_sync_locked, line_err, status_byte, rx_fifo_count_sat};
             3'b100:  miso_load_val = {eng1_rx_data,   status_byte, rx_fifo_count_sat};
             3'b101:  miso_load_val = {4'd0, rx_fifo_count, status_byte};
             3'b110:  miso_load_val = {4'd0, tx_fifo_count, status_byte};
@@ -307,7 +332,23 @@ module host_spi_loader (
             dbg_halt           <= 1'b0;
             dbg_cnt_clear      <= 1'b0;
             dbg_mux_sel        <= 3'd0;
+            dbg_ext_sel        <= 1'b0;
             read_dbg_not_trace <= 1'b0;
+            pat_val            <= 32'd0;
+            pat_mask           <= 32'hFFFF_FFFF;
+            pat_len_m1         <= 2'd0;
+            pat_en             <= 1'b0;
+            pat_clr            <= 1'b0;
+            pat_irq_en         <= 1'b0;
+            pat_trig_en        <= 1'b0;
+            timer_reload       <= 24'd0;
+            timer_en           <= 1'b0;
+            timer_start        <= 1'b0;
+            timer_auto_reload  <= 1'b0;
+            timer_rst_on_act   <= 1'b0;
+            timer_clr          <= 1'b0;
+            timer_irq_en       <= 1'b0;
+            timer_trig_en      <= 1'b0;
             rx_sync_word      <= 32'd0;
             rx_sync_len_m1    <= 5'd31;
             rx_sync_en        <= 1'b0;
@@ -353,6 +394,9 @@ module host_spi_loader (
             trace_rd_req    <= 1'b0;
             dbg_step        <= 1'b0;
             dbg_cnt_clear   <= 1'b0;
+            pat_clr         <= 1'b0;
+            timer_start     <= 1'b0;
+            timer_clr       <= 1'b0;
 
             // Synchronize SPI inputs
             cs_sync   <= {cs_sync[1:0], spi_cs_n};
@@ -525,10 +569,35 @@ module host_spi_loader (
                                     dbg_cnt_clear      <= frame_data[2];
                                     dbg_mux_sel        <= frame_data[5:3];
                                     read_dbg_not_trace <= frame_data[6];
+                                    dbg_ext_sel        <= frame_data[7];
                                 end
                                 8'h9C: begin
                                     // 0x9C: Programmable 7-bit LFSR scrambler polynomial (reset = 7'h44)
                                     whiten_poly <= frame_data[6:0];
+                                end
+                                8'h9D: pat_val[15:0]  <= frame_data;
+                                8'h9E: pat_val[31:16] <= frame_data;
+                                8'h9F: pat_mask[15:0]  <= frame_data;
+                                8'hA0: pat_mask[31:16] <= frame_data;
+                                8'hA1: begin
+                                    // 0xA1: Pattern matcher control
+                                    pat_en      <= frame_data[0];
+                                    pat_len_m1  <= frame_data[2:1];
+                                    pat_clr     <= frame_data[3];
+                                    pat_irq_en  <= frame_data[4];
+                                    pat_trig_en <= frame_data[5];
+                                end
+                                8'hA2: timer_reload[15:0] <= frame_data;
+                                8'hA3: begin
+                                    // 0xA3: Protocol timer / watchdog reload[23:16] + control
+                                    timer_reload[23:16] <= frame_data[7:0];
+                                    timer_en            <= frame_data[8];
+                                    timer_start         <= frame_data[9];
+                                    timer_auto_reload   <= frame_data[10];
+                                    timer_rst_on_act    <= frame_data[11];
+                                    timer_clr           <= frame_data[12];
+                                    timer_irq_en        <= frame_data[13];
+                                    timer_trig_en       <= frame_data[14];
                                 end
                                 default: ;
                             endcase

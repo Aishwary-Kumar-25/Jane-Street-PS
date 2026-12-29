@@ -11,7 +11,7 @@
 //   3'd4: rx_sync_locked high
 //   3'd5: line_err high
 //   3'd6: irq_sw high
-//   3'd7: manual / disabled
+//   3'd7: external trigger (pattern matcher / protocol timer, when enabled)
 //
 // Sample rate: every (trace_div + 1) clock cycles; trace_div=0 -> full 60 MHz.
 // Readback: pulsing rd_req with rd_addr[8:0] reads 1 word into trace_rdata[15:0]
@@ -38,6 +38,7 @@ module trace_buffer (
     input  wire        rx_sync_locked,
     input  wire        line_err,
     input  wire        irq_sw,
+    input  wire        ext_trig,
 
     // Status telemetry
     output wire        trace_armed,
@@ -79,7 +80,7 @@ module trace_buffer (
             3'd4:    trig_hit = rx_sync_locked;
             3'd5:    trig_hit = line_err;
             3'd6:    trig_hit = irq_sw;
-            default: trig_hit = 1'b0;
+            default: trig_hit = ext_trig;
         endcase
     end
 

@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: (c) 2026 Electronics Club IITK
 # SPDX-License-Identifier: Apache-2.0
 """
-RP2350 / MicroPython & CPython host driver for the Protocol Emulator ASIC (v1.1).
+RP2350 / MicroPython & CPython host driver for the Protocol Emulator ASIC (v1.2).
 
-Supports every 24-bit SPI Mode 0 command (0x00..0x7F, 0x80..0x9C, 0xFF) on
+Supports every 24-bit SPI Mode 0 command (0x00..0x7F, 0x80..0xA3, 0xFF) on
 tt_um_electronics_club_iitk (Tiny Tapeout IHP CMOS5L, 60 MHz nominal clock).
 
 On RP2350 (MicroPython):
@@ -44,6 +44,7 @@ TRIG_PIN_BOTH = 3
 TRIG_SYNC_LOCK = 4
 TRIG_LINE_ERR = 5
 TRIG_IRQ_SW = 6
+TRIG_EXT = 7  # Pattern matcher / protocol timer (cmds 0xA1[5], 0xA3[14])
 
 # Debug telemetry muxes for cmd 0x9B[5:3]
 DBG_E0_PC = 0
@@ -520,15 +521,89 @@ class ProtoHost:
         return (d << 8) | s
 
     def read_flags(self):
-        """Return dict with arb_lost, rx_sync_locked, line_err, status_byte, rx_count_sat."""
+        """Return dict with timer_running, timer_done, pat_hit, arb_lost, rx_sync_locked, line_err, status_byte, rx_count_sat."""
         self._set_read_mode(READ_FLAGS)
         d, s, c = self.nop_read()
         return {
+            "timer_running": bool(d & 32),
+            "timer_done": bool(d & 16),
+            "pat_hit": bool(d & 8),
             "arb_lost": bool(d & 4),
             "rx_sync_locked": bool(d & 2),
             "line_err": bool(d & 1),
             "status": s,
             "rx_count_sat": c,
+        }
+
+    # ------------------------------------------------------------------
+    # Hardware pattern matcher (0x9D..0xA1) & 24-bit timer (0xA2..0xA3)
+    # ------------------------------------------------------------------
+    def configure_pattern_match(
+        self,
+        value,
+        mask=0xFFFFFFFF,
+        length_bytes=4,
+        enable=True,
+        clear=False,
+        irq_en=False,
+        trig_en=False,
+    ):
+        """Configure 1..4-byte masked sliding-window RX pattern matcher / frame filter."""
+        if not (1 <= length_bytes <= 4):
+            raise ValueError("length_bytes must be 1..4")
+        self.write(0x9D, value & 0xFFFF)
+        self.write(0x9E, (value >> 16) & 0xFFFF)
+        self.write(0x9F, mask & 0xFFFF)
+        self.write(0xA0, (mask >> 16) & 0xFFFF)
+        ctrl = (
+            (1 if enable else 0)
+            | (((length_bytes - 1) & 0x3) << 1)
+            | ((1 if clear else 0) << 3)
+            | ((1 if irq_en else 0) << 4)
+            | ((1 if trig_en else 0) << 5)
+        )
+        self.write(0xA1, ctrl)
+
+    def configure_timer(
+        self,
+        reload_ticks,
+        enable=True,
+        start=True,
+        auto_reload=False,
+        rst_on_act=False,
+        clear=False,
+        irq_en=False,
+        trig_en=False,
+    ):
+        """Configure 24-bit programmable protocol timer / watchdog (16.67 ns/tick @ 60 MHz)."""
+        if not (0 <= reload_ticks <= 0xFFFFFF):
+            raise ValueError("reload_ticks must be 0..0xFFFFFF")
+        self.write(0xA2, reload_ticks & 0xFFFF)
+        hi_ctrl = (
+            ((reload_ticks >> 16) & 0xFF)
+            | ((1 if enable else 0) << 8)
+            | ((1 if start else 0) << 9)
+            | ((1 if auto_reload else 0) << 10)
+            | ((1 if rst_on_act else 0) << 11)
+            | ((1 if clear else 0) << 12)
+            | ((1 if irq_en else 0) << 13)
+            | ((1 if trig_en else 0) << 14)
+        )
+        self.write(0xA3, hi_ctrl)
+
+    def read_pat_timer_ext(self):
+        """Read {pat_match_cnt[7:0], 5'd0, timer_running, timer_done, pat_hit} via 0x9B[7]=1."""
+        self._dbg_ctrl_shadow |= (1 << 7) | (1 << 6)
+        self.write(0x9B, self._dbg_ctrl_shadow)
+        self._set_read_mode(READ_DBG_TRACE)
+        d, s, _ = self.nop_read()
+        self._dbg_ctrl_shadow &= ~(1 << 7)
+        self.write(0x9B, self._dbg_ctrl_shadow)
+        return {
+            "pat_match_cnt": d,
+            "timer_running": bool(s & 4),
+            "timer_done": bool(s & 2),
+            "pat_hit": bool(s & 1),
         }
 
 
@@ -581,8 +656,18 @@ def _self_test():
     mock_rx[:] = [0xAB, 0xCD, 0x00]
     assert h.trace_read_word(5) == 0xABCD
     assert h.dbg_read(DBG_XY) == 0xABCD
-    mock_rx[:] = [0x06, 0x55, 0x07]
+    # 4) v1.2 pattern matcher (0x9D..0xA1) & 24-bit protocol timer (0xA2..0xA3)
+    frames.clear()
+    h.configure_pattern_match(0x0800, mask=0xFF00, length_bytes=2, irq_en=True, trig_en=True)
+    assert (0x9D, 0x0800) in frames and (0x9F, 0xFF00) in frames and (0xA1, 0x0033) in frames
+    h.configure_timer(0x010203, auto_reload=False, rst_on_act=True, irq_en=True, trig_en=True)
+    assert (0xA2, 0x0203) in frames and (0xA3, 0x6B01) in frames
+    mock_rx[:] = [0x03, 0x05, 0x00]
+    ext = h.read_pat_timer_ext()
+    assert ext["pat_match_cnt"] == 3 and ext["timer_running"] is True and ext["pat_hit"] is True
+    mock_rx[:] = [0x3E, 0x55, 0x07]
     fl = h.read_flags()
+    assert fl["timer_running"] is True and fl["timer_done"] is True and fl["pat_hit"] is True
     assert fl["arb_lost"] is True and fl["rx_sync_locked"] is True and fl["line_err"] is False and fl["rx_count_sat"] == 7
     mock_rx[:] = [0x05, 0xAA, 0x00]
     assert h.rx_fifo_count() == 0x05AA

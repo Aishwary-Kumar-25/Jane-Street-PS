@@ -2,7 +2,7 @@
 
 # Protocol Emulator ASIC (Tiny Tapeout IHP CMOS5L)
 
-A general-purpose, reprogrammable protocol emulator ASIC (**v1.1**, 60 MHz nominal, `7 KB` hard SRAM) designed for the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) on Tiny Tapeout (`8x4` tiles, IHP 130 nm CMOS5L).
+A general-purpose, reprogrammable protocol emulator ASIC (**v1.2**, 60 MHz nominal, `7 KB` hard SRAM) designed for the [Jane Street Protocol Emulator ASIC Competition](https://blog.janestreet.com/protocol-emulator-asic-competition/) on Tiny Tapeout (`8x4` tiles, IHP 130 nm CMOS5L).
 
 - [Project Datasheet / Architecture Details](docs/info.md)
 - [RP2350 Host Driver](host/README.md)
@@ -15,7 +15,8 @@ A general-purpose, reprogrammable protocol emulator ASIC (**v1.1**, 60 MHz nomin
 - `src/host_spi_loader.v` — Synchronized 24-bit SPI Mode 0 host loader (`0x00..0x7F`, `0x80..0x9C`, `0xFF`)
 - `src/crc_engine.v` — Configurable 1..32-bit serial CRC/LFSR engine (USB CRC-5/16, Ethernet CRC-32, BLE CRC-24, CAN CRC-15, SMBus CRC-8; custom 32-bit seed)
 - `src/sram_fifo_2k.v` — 2048 x 8-bit (`2 KB`) SRAM-backed FWFT synchronous FIFO with 32-bit head cache & prefetch (holds full 1,518B max Ethernet MTU frame)
-- `src/trace_buffer.v` — On-chip 512 x 16-bit (`1 KB`) 60 MHz logic analyzer with 7 trigger modes
+- `src/trace_buffer.v` — On-chip 512 x 16-bit (`1 KB`) 60 MHz logic analyzer with 8 trigger modes (incl. `trig_mode=7` ext pattern/timer)
+- `src/pattern_timer.v` — 1..4-byte masked sliding-window RX pattern matcher (`0x9D..0xA1`) & 24-bit programmable protocol timer / watchdog (`0xA2..0xA3`)
 - `src/proto_engine.v` — Engine 0: 10-bit PC, bit-count `OUT`/`IN`, auto-push/pull, 2-FF sync + 3-sample glitch filter, edge resync, NRZI/Manchester, USB/HDLC 1s-stuffing & CAN 2.0 bidir 0/1 stuffing, generic 2-pin state match (default USB `SE0`), `arb_lost` contention detect, `JMP Y--`, gapless auto-CRC, programmable 7-bit LFSR scrambler (`0x9C`, default `7'h44`) & 1..32-bit RX sync-word correlator (optional stuff-counter seed)
 - `src/aux_engine.v` — Engine 1: compact concurrent protocol engine sharing `sram_imem` (`JMP Y--` included)
 - `librelane_plugin_sram_pdn.py`, `odb_stripes.py`, `src/pdn_cfg.tcl` — Custom CMOS5L SRAM power-stripe extension (from `TinyTapeout/ttihp-cmos5l-sram-example`)
@@ -23,13 +24,13 @@ A general-purpose, reprogrammable protocol emulator ASIC (**v1.1**, 60 MHz nomin
 - `host/proto_host.py`, `host/demos.py`, `host/README.md` — MicroPython / CPython RP2350 host driver & 4 ready-to-run demos with `--self-test`
 - `tools/asm.py` — Two-pass Python assembler for the 16-bit ISA (up to 1024 instructions, pages `0..15`, `WAIT SE0`, `JMP Y--`)
 - `programs/` — Example microcode (`spi.asm`, `uart.asm`, `i2c.asm`, `usb_ls_tx.asm`, `eth_10baset_tx.asm`, `eth_64b_tx.asm`, `ble_adv_tx.asm`) and assembled `.hex` files
-- `test/` — Expanded 60 MHz cocotb `gl_test` (`test.py`) and 12 standalone self-checking testbenches
+- `test/` — Expanded 60 MHz cocotb `gl_test` (`test.py`) and 13 standalone self-checking testbenches
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    HOST["RP2350 Host<br/>(SPI Mode 0 + IRQ)"] <--> SPI["host_spi_loader<br/>0x00..0x7F, 0x80..0x9C"]
+    HOST["RP2350 Host<br/>(SPI Mode 0 + IRQ)"] <--> SPI["host_spi_loader<br/>0x00..0x7F, 0x80..0xA3"]
     SPI --> IMEM["sram_imem<br/>1024x16 SRAM (2 KB)"]
     SPI --> TX["sram_tx<br/>512x32 SRAM (2 KB)"]
     RX["sram_rx<br/>512x32 SRAM (2 KB)"] --> SPI
@@ -64,4 +65,4 @@ python host/demos.py --self-test
 cd test && make clean && make
 ```
 
-> Verified **v1.1** silicon build (`gds`, `precheck` 10/10, `gl_test` @ 60 MHz, `viewer` all green): **74/74 steps**, `0` DRC / `0` LVS / `0` antennas, **`+1.1083 ns`** slow setup slack (~64.5 MHz est. max), **`+0.0968 ns`** fast hold slack, **`7.81 mW` typ** (`6.24 mW` slow, `−43.4%` vs. v0.6), **`0.183/0.187 mV`** worst IR drop, **`39.1%` total** / `20.4%` stdcell / `18.54%` routing utilization, `680,986 µm` wire length, `1,166` FFs (`12,737` cells excl. fill/tap). The `fpga` workflow badge shows `no status` because `.github/workflows/fpga.yaml` is set to `branches: none` by default (manual `workflow_dispatch` only).
+> **v1.1** baseline verified green (`gds`, `precheck` 10/10, `gl_test` @ 60 MHz, `viewer`): **74/74 steps**, `0` DRC / `0` LVS / `0` antennas, **`+1.1083 ns`** slow setup slack (~64.5 MHz est. max), **`+0.0968 ns`** fast hold slack, **`7.81 mW` typ** (`6.24 mW` slow, `−43.4%` vs. v0.6), **`0.183/0.187 mV`** worst IR drop, **`39.1%` total** / `20.4%` stdcell / `18.54%` routing utilization, `680,986 µm` wire length, `1,166` FFs (`12,737` cells excl. fill/tap). **v1.2** adds `pattern_timer.v` (`0x9D..0xA3`); re-confirm `gds.yaml` after pushing. The `fpga` workflow badge shows `no status` because `.github/workflows/fpga.yaml` is set to `branches: none` by default (manual `workflow_dispatch` only).

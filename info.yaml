@@ -23,6 +23,7 @@ project:
   - "crc_engine.v"
   - "sram_fifo_2k.v"
   - "trace_buffer.v"
+  - "pattern_timer.v"
   - "proto_engine.v"
   - "aux_engine.v"
 

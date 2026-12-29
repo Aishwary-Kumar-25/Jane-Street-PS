@@ -131,6 +131,29 @@ module tt_um_electronics_club_iitk (
     wire        dbg_halt;
     wire        dbg_cnt_clear;
     wire [2:0]  dbg_mux_sel;
+    wire        dbg_ext_sel;
+
+    // Hardware pattern matcher / frame filter (cmds 0x9D..0xA1)
+    wire [31:0] pat_val;
+    wire [31:0] pat_mask;
+    wire [1:0]  pat_len_m1;
+    wire        pat_en;
+    wire        pat_clr;
+    wire        pat_trig_en;
+    wire        pat_hit;
+    wire [7:0]  pat_match_cnt;
+
+    // 24-bit programmable protocol timer / timeout watchdog (cmds 0xA2..0xA3)
+    wire [23:0] timer_reload;
+    wire        timer_en;
+    wire        timer_start;
+    wire        timer_auto_reload;
+    wire        timer_rst_on_act;
+    wire        timer_clr;
+    wire        timer_trig_en;
+    wire        timer_done;
+    wire        timer_running;
+    wire        ext_trace_trig = (pat_trig_en & pat_hit) | (timer_trig_en & timer_done);
     wire [7:0]  dbg_reg_x;
     wire [7:0]  dbg_reg_y;
     wire [7:0]  dbg_osr;
@@ -289,7 +312,24 @@ module tt_um_electronics_club_iitk (
         .dbg_halt          (dbg_halt),
         .dbg_cnt_clear     (dbg_cnt_clear),
         .dbg_mux_sel       (dbg_mux_sel),
-        .dbg_word          (dbg_word),
+        .dbg_ext_sel       (dbg_ext_sel),
+        .dbg_word          (dbg_ext_sel ? {pat_match_cnt, 5'd0, timer_running, timer_done, pat_hit} : dbg_word),
+        .pat_val           (pat_val),
+        .pat_mask          (pat_mask),
+        .pat_len_m1        (pat_len_m1),
+        .pat_en            (pat_en),
+        .pat_clr           (pat_clr),
+        .pat_trig_en       (pat_trig_en),
+        .pat_hit           (pat_hit),
+        .timer_reload      (timer_reload),
+        .timer_en          (timer_en),
+        .timer_start       (timer_start),
+        .timer_auto_reload (timer_auto_reload),
+        .timer_rst_on_act  (timer_rst_on_act),
+        .timer_clr         (timer_clr),
+        .timer_trig_en     (timer_trig_en),
+        .timer_done        (timer_done),
+        .timer_running     (timer_running),
         .rx_sync_word      (rx_sync_word),
         .rx_sync_len_m1    (rx_sync_len_m1),
         .rx_sync_en        (rx_sync_en),
@@ -528,6 +568,30 @@ module tt_um_electronics_club_iitk (
     wire [7:0] e1_pin_in = (loop_e0_to_e1 ? (eng0_uio_out & loop_pin_mask) : 8'd0) |
                            (pin_in_sync & ~(loop_e0_to_e1 ? loop_pin_mask : 8'd0));
 
+    // Hardware pattern matcher / frame filter (0x9D..0xA1) & 24-bit protocol timer (0xA2..0xA3)
+    pattern_timer u_pat_tmr (
+        .clk              (clk),
+        .rst_n            (rst_n),
+        .pat_val          (pat_val),
+        .pat_mask         (pat_mask),
+        .pat_len_m1       (pat_len_m1),
+        .pat_en           (pat_en),
+        .pat_clr          (pat_clr),
+        .rx_valid         (rx_fifo_push && !rx_fifo_full),
+        .rx_byte          (rx_fifo_wdata),
+        .tx_act           (tx_byte_done),
+        .pat_hit          (pat_hit),
+        .pat_match_cnt    (pat_match_cnt),
+        .timer_reload     (timer_reload),
+        .timer_en         (timer_en),
+        .timer_start      (timer_start),
+        .timer_auto_reload(timer_auto_reload),
+        .timer_rst_on_act (timer_rst_on_act),
+        .timer_clr        (timer_clr),
+        .timer_done       (timer_done),
+        .timer_running    (timer_running)
+    );
+
     // Instance name "sram_trace" matches MACROS and PDN_MACRO_CONNECTIONS in src/config.json
     trace_buffer u_trace (
         .clk           (clk),
@@ -545,6 +609,7 @@ module tt_um_electronics_club_iitk (
         .rx_sync_locked(rx_sync_locked),
         .line_err      (line_err),
         .irq_sw        (irq_sw),
+        .ext_trig      (ext_trace_trig),
         .trace_armed   (trace_armed),
         .trace_done    (trace_done),
         .trace_waddr   (trace_waddr),

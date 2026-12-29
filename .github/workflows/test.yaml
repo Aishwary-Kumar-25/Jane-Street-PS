@@ -34,7 +34,7 @@ jobs:
       - name: Run protocol regression testbenches
         run: |
           set -euo pipefail
-          for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth ble_eth64 sram2k v08_proto v09_trace_dbg gen; do
+          for protocol in spi uart i2c fifo_sync coder_crc v04 usb_eth ble_eth64 sram2k v08_proto v09_trace_dbg gen v12_pat_tmr; do
             testbench="tb_${protocol}_xsim"
             iverilog -g2012 -DFUNCTIONAL -DSIM -s "$testbench" \
               -o "/tmp/${testbench}.vvp" \
@@ -42,7 +42,7 @@ jobs:
               test/sram_model/RM_IHPSG13_1P_512x16_c2_bm_bist.v \
               test/sram_model/RM_IHPSG13_1P_512x32_c2_bm_bist.v \
               test/sram_model/RM_IHPSG13_1P_core_behavioral_bm_bist.v \
-              src/project.v src/sram_bb.v src/host_spi_loader.v src/crc_engine.v src/sram_fifo_2k.v src/trace_buffer.v src/proto_engine.v src/aux_engine.v \
+              src/project.v src/sram_bb.v src/host_spi_loader.v src/crc_engine.v src/sram_fifo_2k.v src/trace_buffer.v src/pattern_timer.v src/proto_engine.v src/aux_engine.v \
               "test/${testbench}.sv"
             vvp "/tmp/${testbench}.vvp"
           done

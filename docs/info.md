@@ -1,10 +1,10 @@
 ## How it works
 
-This project is a general-purpose, programmable protocol emulator ASIC targeting IHP 130 nm CMOS5L on Tiny Tapeout (`8x4` tiles). Since **v0.5** (current: **v1.1**), the project declares **60 MHz** (`CLOCK_PERIOD: 16.6` ns in `src/config.json`, `clock_hz: 60000000` in `info.yaml`) for exact 40x USB Low-Speed (1.5 Mbps), 3 clocks/half-bit 10BASE-T Ethernet, and 60 clocks/bit BLE 1M baseband framing.
+This project is a general-purpose, programmable protocol emulator ASIC targeting IHP 130 nm CMOS5L on Tiny Tapeout (`8x4` tiles). Since **v0.5** (current: **v1.2**), the project declares **60 MHz** (`CLOCK_PERIOD: 16.6` ns in `src/config.json`, `clock_hz: 60000000` in `info.yaml`) for exact 40x USB Low-Speed (1.5 Mbps), 3 clocks/half-bit 10BASE-T Ethernet, and 60 clocks/bit BLE 1M baseband framing.
 
-> **Physical Verification Status (v1.1 — GREEN):** Verified via GitHub Actions `gds.yaml` (**74/74 steps**, `GDS_logs_4.zip`): **`0` routing DRC**, **`0` GRT overflow** (`18.54%` routing utilization, `680,986 µm` wire length, `9m 12s` DRT), **`0` LVS errors**, **`0` antenna violations**, **`precheck` 10/10**, **`gl_test` @ 60 MHz**, and **`viewer`** all passing. Timing closed across all 3 corners with **`0/0` setup/hold violations**: slow (`1.08 V, 125 °C`) **`+1.1083 ns`** setup / `+0.5959 ns` hold (~64.5 MHz est. max), typ (`1.20 V, 25 °C`) **`+7.0454 ns`** / `+0.2740 ns`, fast (`1.32 V, -40 °C`) **`+10.0316 ns`** / **`+0.0968 ns`**. Power: **`7.81 mW` typ** (`6.24 mW` slow, `9.87 mW` fast — **−43.4%** vs. v0.6's `13.80 mW`). IR drop: **`0.183 mV` `VPWR` / `0.187 mV` `VGND` worst** (`0.0199 mV` avg). Area: **`39.1%` total** (`284,423 µm²` 4 SRAM macros = `7 KB` + `188,387 µm²` stdcells = `20.4%` stdcell util; `1,166` FFs, `12,737` cells excl. fill/tap). All 3 SRAM macro types passed `SramPsmView` `50/0` GDS validation with `0.0 µm²` removed-on-metal. Non-blocking notes: `109` slow / `79` typ / `36` fast `max_slew`, `17` `max_cap`, `4` `max_fanout` (tight SRAM pin limits), and `144` expected Magic abstract stripe overlaps.
+> **Physical Verification Status:** **v1.1** passed all 4 CI jobs (`GDS_logs_4.zip`, **74/74 steps**, `0` routing DRC, `0` GRT overflow, `18.54%` routing util, `680,986 µm` wire length, `9m 12s` DRT, `0` LVS errors, `0` antenna violations, `precheck` 10/10, `gl_test` @ 60 MHz, `viewer`). Timing closed across all 3 corners: slow **`+1.1083 ns`** setup / `+0.5959 ns` hold (~64.5 MHz est. max), typ **`+7.0454 ns`**, fast **`+10.0316 ns`** / **`+0.0968 ns`** hold; power **`7.81 mW` typ** (`6.24 mW` slow, `9.87 mW` fast); IR drop **`0.183 mV` `VPWR` / `0.187 mV` `VGND`**; area **`39.1%` total** (`284,423 µm²` 4 SRAM macros = `7 KB` + `188,387 µm²` stdcells = `20.4%` stdcell util; `1,166` FFs, `12,737` cells excl. fill/tap); all 3 SRAM macro types passed `SramPsmView` `50/0` validation. **v1.2** adds the compact, non-SRAM **`pattern_timer`** peripheral (1..4B masked RX pattern matcher `0x9D..0xA1` + 24-bit protocol timer/watchdog `0xA2..0xA3`, `trace_buffer` `trig_mode=7`, `0x9B[7]` ext readback) — re-confirm `gds.yaml` after pushing.
 
-### Architecture (v1.1)
+### Architecture (v1.2)
 
 ```mermaid
 flowchart LR
@@ -48,6 +48,7 @@ flowchart LR
 - **`proto_engine` (Engine 0)**: Full protocol engine with **10-bit `PC`** + `SET PAGE` (`0..15`), 16-bit clock divider, 3-bit delay (`[0..7]`), **multi-bit `OUT N` / `IN N` (`1..31` bits)**, **auto-push / auto-pull** every 8 payload bits, 2-FF input synchronizers + optional **3-sample majority-vote glitch filter**, edge/phase resync, **NRZ / NRZI / Manchester** TX+RX coding, differential TX pair (`out_pin_sel ^ 1`), **USB/HDLC 1s-stuffing** OR **CAN 2.0 bidirectional 0/1 bit-stuffing** (`0x97[0]`), **programmable 2-pin state match** (`0x97[10:9]`, default `2'b00` = USB `SE0`), **generic arbitration-loss detect** (`0x97[11]` → `arb_lost`), **`JMP Y--` nested loops** (`OP_JMPY` `3'b110`), **programmable 7-bit Galois LFSR scrambler** (`0x9C`, default `7'h44` = BLE `x^7 + x^4 + 1`) with TX auto-skip across header and continuous scrambling across auto-appended CRC bytes, and a **programmable 1..32-bit RX sync-word correlator** (`0x93..0x95`, optional stuff-counter seed via `0x95[8]`).
 - **`aux_engine` (Engine 1)**: Compact concurrent engine sharing `sram_imem` with its own 10-bit `PC`, clock divider, `X`/`Y`/`OSR`/`ISR`, `JMP Y--` (`OP_JMPY`), pin muxes, side-set pin, and per-pin ownership mask (`eng1_pin_mask`).
 - **`crc_engine`**: General-purpose 1..32-bit serial CRC/LFSR (normal MSB-first or reflected LSB-first, all-0 / all-1 / **custom 32-bit seed** init, optional xor-out; covers USB CRC-5/CRC-16, Ethernet CRC-32, **BLE CRC-24**, CAN CRC-15, SMBus CRC-8).
+- **`pattern_timer` (`0x9D..0xA3`)**: Compact **1..4-byte masked sliding-window RX pattern matcher / frame filter** (per-bit wildcard mask, `pat_hit`, saturating 8-bit `pat_match_cnt`, optional `HOST_IRQ` and `sram_trace` trigger via `trig_mode=7`) plus a **24-bit programmable protocol timer / idle watchdog** (`16.67 ns`/tick @ 60 MHz up to `279.6 ms`; one-shot, periodic auto-reload, or activity-reset timeout on `rx_push | tx_byte_done`).
 
 ### Pinout
 
@@ -75,7 +76,7 @@ flowchart LR
 | `0x87` | `CODER_CFG`: `[1:0]=line_mode`, `[2]=coder_inv`, `[3]=diff_tx_en`, `[4]=bit_stuff_en`, `[7:5]=stuff_thresh` (`0`->`6`), `[8]=coder_reset`, `[9]=nrzi_init`, `[10]=crc_tx_en`, `[11]=crc_rx_en`, `[12]=crc_init_strobe`, `[13]=crc_init_ones`, `[14]=crc_xorout` |
 | `0x88` | `CRC_POLY_LO`: `crc_poly[15:0]` |
 | `0x89` | `CRC_POLY_HI`: `crc_poly[31:16]` |
-| `0x8A` | `CRC_CFG`: `[4:0]=width_m1`, `[5]=lsb_first`, `[6]=crc_en`, `[7]=host_step`, `[8]=host_step_val`, `[13:11]=read_mode` (`000`=FIFO/status, `001`=CRC[15:0]+status, `010`=CRC[31:16]+status, `011`=arb_lost/rx_sync_locked/line_err+status+rx_count_sat, `100`=eng1_rx+status+rx_count_sat, `101`=rx_fifo_count[11:0]+status, `110`=tx_fifo_count[11:0]+status, `111`=`{0x9B[6] ? dbg_word : trace_rdata, status}`) |
+| `0x8A` | `CRC_CFG`: `[4:0]=width_m1`, `[5]=lsb_first`, `[6]=crc_en`, `[7]=host_step`, `[8]=host_step_val`, `[13:11]=read_mode` (`000`=FIFO/status, `001`=CRC[15:0]+status, `010`=CRC[31:16]+status, `011`=timer_run/timer_done/pat_hit/arb_lost/rx_sync_locked/line_err+status+rx_count_sat, `100`=eng1_rx+status+rx_count_sat, `101`=rx_fifo_count[11:0]+status, `110`=tx_fifo_count[11:0]+status, `111`=`{0x9B[6] ? (0x9B[7] ? ext_pat_tmr : dbg_word) : trace_rdata, status}`) |
 | `0x8B` | `ENGINE_CFG`: `[0]=imem_bank[0]`, `[1]=auto_push_en`, `[2]=auto_pull_en`, `[3]=cnt_reset`, `[5:4]=jmp_page_init[1:0]`, `[6]=eng1_en`, `[7]=eng1_shift_lsb`, `[15:8]=eng1_start_pc[7:0]` |
 | `0x8C` | `ENG1_PIN_CFG`: `[2:0]=out_pin`, `[5:3]=in_pin`, `[8:6]=jmp_pin`, `[11:9]=side_pin`, `[13]=eng1_reset` |
 | `0x8D` | `ENG1_CLK_DIV`: Engine 1 16-bit divider |
@@ -89,11 +90,18 @@ flowchart LR
 | `0x95` | `RX_SYNC_CFG`: `[4:0]=rx_sync_len_m1` (`1..32` bits), `[5]=rx_sync_en`, `[6]=rx_sync_reset`, `[7]=rx_sync_auto_arm`, `[8]=rx_sync_seed_stuff` (seed `ones_cnt_rx`/`last_bit_rx` from matched sync bit, e.g. CAN SOF) |
 | `0x96` | `IMEM_EXT_CFG`: `[2:0]=imem_bank[2:0]` (8 banks x 128 = `1024`), `[6:3]=jmp_page_init[3:0]` (16 pages x 64), `[8:7]=eng1_start_pc[9:8]` |
 | `0x97` | `PROTO_EXT_CFG`: `[0]=stuff_bidir` (`0`=1s-stuffing, `1`=CAN bidirectional 0/1 stuffing), `[1]=glitch_filter_en` (`1`=3-sample majority vote when `sync_bypass=0`), `[10:9]=pair_match_val[1:0]` (default `2'b00`=USB SE0; also `J`/`K`/`SE1`/I2C bus-free), `[11]=arb_check_en` (sets sticky `arb_lost` in `read_mode=011[2]` when recessive `1` reads back `0` on next `exec_tick`; in `sync_bypass=0` mode use `clk_div >= 2` or `[2]` delay for 2-FF sync settling) |
-| `0x98` | `TRACE_CFG`: `[0]=arm` (strobe), `[1]=stop` (strobe), `[4:2]=trig_mode` (`0`=imm, `1`=rise, `2`=fall, `3`=both, `4`=sync_lock, `5`=line_err, `6`=irq_sw), `[7:5]=trig_pin_sel`, `[15:8]=trace_div` (`0`=full 60 MHz) |
+| `0x98` | `TRACE_CFG`: `[0]=arm` (strobe), `[1]=stop` (strobe), `[4:2]=trig_mode` (`0`=imm, `1`=rise, `2`=fall, `3`=both, `4`=sync_lock, `5`=line_err, `6`=irq_sw, `7`=ext pat/timer), `[7:5]=trig_pin_sel`, `[15:8]=trace_div` (`0`=full 60 MHz) |
 | `0x99` | `TRACE_RD_ADDR`: `[8:0]=addr` (`0..511`), launches 1-cycle SRAM read into `trace_rdata[15:0]` |
 | `0x9A` | `LOOPBACK_CFG`: `[0]=loop_e0_to_e0`, `[1]=loop_e0_to_e1`, `[2]=loop_e1_to_e0`, `[10:3]=loop_pin_mask[7:0]` (internal same-pin crossbar, zero external wires) |
-| `0x9B` | `DBG_CTRL`: `[0]=dbg_step` (1-cycle strobe), `[1]=dbg_halt`, `[2]=dbg_cnt_clear` (strobe), `[5:3]=dbg_mux_sel` (`0`=e0_pc, `1`=aux_pc, `2`=`{X,Y}`, `3`=`{OSR,rx_data}`, `4`=tx_byte_cnt, `5`=rx_byte_cnt, `6`=`{err_cnt,jmp_page,se0,sync_lock,line_err,halt}`, `7`=`{4'd0,done,armed,waddr[9:0]}`), `[6]=read_dbg_not_trace` |
+| `0x9B` | `DBG_CTRL`: `[0]=dbg_step` (1-cycle strobe), `[1]=dbg_halt`, `[2]=dbg_cnt_clear` (strobe), `[5:3]=dbg_mux_sel` (`0`=e0_pc, `1`=aux_pc, `2`=`{X,Y}`, `3`=`{OSR,rx_data}`, `4`=tx_byte_cnt, `5`=rx_byte_cnt, `6`=`{err_cnt,jmp_page,se0,sync_lock,line_err,halt}`, `7`=`{4'd0,done,armed,waddr[9:0]}`), `[6]=read_dbg_not_trace`, `[7]=dbg_ext_sel` (`{pat_match_cnt[7:0], 5'd0, timer_running, timer_done, pat_hit}`) |
 | `0x9C` | `SCRAMBLE_CFG`: `[6:0]=whiten_poly` (programmable 7-bit Galois LFSR tap mask; reset default `7'h44` = BLE `x^7+x^4+1`) |
+| `0x9D` | `PAT_VAL_LO`: `pat_val[15:0]` (1..4-byte RX sliding-window pattern match value; `[7:0]` = latest byte) |
+| `0x9E` | `PAT_VAL_HI`: `pat_val[31:16]` |
+| `0x9F` | `PAT_MASK_LO`: `pat_mask[15:0]` (`1`=must match, `0`=wildcard) |
+| `0xA0` | `PAT_MASK_HI`: `pat_mask[31:16]` |
+| `0xA1` | `PAT_CTRL`: `[0]=pat_en`, `[2:1]=pat_len_m1` (`0..3` -> `1..4B`), `[3]=pat_clr` (strobe), `[4]=pat_irq_en`, `[5]=pat_trig_en` (trace `trig_mode=7`) |
+| `0xA2` | `TIMER_LOAD_LO`: `timer_reload[15:0]` (60 MHz ticks, `16.67 ns`/tick) |
+| `0xA3` | `TIMER_LOAD_HI_CTRL`: `[7:0]=timer_reload[23:16]`, `[8]=timer_en`, `[9]=timer_start` (strobe), `[10]=timer_auto_reload`, `[11]=timer_rst_on_act` (watchdog on `rx_push \| tx_byte_done`), `[12]=timer_clr` (strobe), `[13]=timer_irq_en`, `[14]=timer_trig_en` (trace `trig_mode=7`) |
 | `0xFF` | NOP: safely peeks the active `read_mode` word on `HOST_MISO` |
 
 ### Instruction Set (16-bit)
@@ -113,7 +121,7 @@ flowchart LR
 
 1. Assemble a protocol program (supports `.org <addr>`, page-aware labels, `WAIT SE0`, `JMP Y--`): `python tools/asm.py programs/spi.asm -o programs/spi.hex`
 2. Run cocotb **60 MHz** testbench (also used for CI `gl_test`, external pins/SPI only): `cd test && make`
-3. Run all **12** standalone testbenches (`spi`, `uart`, `i2c`, `fifo_sync`, `coder_crc`, `v04`, `usb_eth`, `ble_eth64`, `sram2k`, `v08_proto`, `v09_trace_dbg`, `gen`) in Icarus Verilog or Vivado `xsim` (see `test/README.md`).
+3. Run all **13** standalone testbenches (`spi`, `uart`, `i2c`, `fifo_sync`, `coder_crc`, `v04`, `usb_eth`, `ble_eth64`, `sram2k`, `v08_proto`, `v09_trace_dbg`, `gen`, `v12_pat_tmr`) in Icarus Verilog or Vivado `xsim` (see `test/README.md`).
 4. Run the RP2350 host driver self-test: `python host/proto_host.py --self-test`
 
 ### External Hardware Notes & Limitations
