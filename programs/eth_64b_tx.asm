@@ -1,5 +1,5 @@
 ; 10BASE-T Exact Minimum 64-byte IEEE 802.3 MAC Frame TX (@ 60 MHz, clk_div = 2)
-; Uses the 128x8 TX FIFO to preload 68 bytes (7B preamble + 1B SFD + 60B frame body:
+; Uses the 2 KB (2048x8) SRAM TX FIFO to preload 68 bytes (7B preamble + 1B SFD + 60B frame body:
 ; 14B MAC header + 46B payload) and appends 4-byte IEEE 802.3 FCS automatically with
 ; zero gaps (64B MAC frame; 72B on wire = 1152 half-bits @ 50.0 ns).
 ; uio[0] = TX+, uio[1] = TX- (differential pair via diff_tx_en=1)

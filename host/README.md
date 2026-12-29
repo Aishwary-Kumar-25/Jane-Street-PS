@@ -25,8 +25,16 @@ asic.configure_engine(en=True, out_pin=1, in_pin=3, jmp_pin=3, clk_div=0)
 - `asic.trace_arm(TRIG_PIN_RISE, trig_pin=2, div=0)` + `asic.trace_dump()` — 512×16 logic analyzer @ 60 MHz
 - `asic.dbg_set_halt(True)` / `asic.dbg_step()` / `asic.dbg_read(DBG_XY)` — single-step & telemetry
 
+## Ready-to-Run Demos (`host/demos.py`)
+
+- `demo_self_test(asic)` — zero-wire internal loopback (`e1 -> e0`), 60 MHz `sram_trace` capture, and single-step debug readback
+- `demo_eth_1518b_tx(asic)` — full 1,518-byte max IEEE 802.3 Ethernet MTU frame (`1,522B` in `sram_tx` + gapless 4B CRC-32 FCS)
+- `demo_ble_adv_tx(asic)` — BLE 1M digital advertising packet TX (ch 37, whitening `0x9C` = `0x44`, CRC-24)
+- `demo_can_2_0_tx(asic)` — CAN 2.0 standard frame TX (bidir 0/1 stuffing, CRC-15 `0x4599`, glitch filter, `arb_lost` check)
+
 ## Self-Test (PC)
 
 ```sh
 python host/proto_host.py --self-test
+python host/demos.py --self-test
 ```

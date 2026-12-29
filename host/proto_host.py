@@ -1,9 +1,9 @@
 # SPDX-FileCopyrightText: (c) 2026 Electronics Club IITK
 # SPDX-License-Identifier: Apache-2.0
 """
-RP2350 / MicroPython & CPython host driver for the Protocol Emulator ASIC (v1.0).
+RP2350 / MicroPython & CPython host driver for the Protocol Emulator ASIC (v1.1).
 
-Supports every 24-bit SPI Mode 0 command (0x00..0x7F, 0x80..0x9B, 0xFF) on
+Supports every 24-bit SPI Mode 0 command (0x00..0x7F, 0x80..0x9C, 0xFF) on
 tt_um_electronics_club_iitk (Tiny Tapeout IHP CMOS5L, 60 MHz nominal clock).
 
 On RP2350 (MicroPython):
@@ -76,7 +76,7 @@ def make_rp2350_spi(spi_id=0, sck=2, mosi=3, miso=4, cs_n=5, baudrate=5_000_000)
 
 
 class ProtoHost:
-    """Host controller for tt_um_electronics_club_iitk (v1.0)."""
+    """Host controller for tt_um_electronics_club_iitk (v1.1)."""
 
     def __init__(self, spi, cs_pin=None, xfer_fn=None):
         """Pass either (machine.SPI, machine.Pin) or a custom xfer_fn(tx_bytes3)->rx_bytes3."""

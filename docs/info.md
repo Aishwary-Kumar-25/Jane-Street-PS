@@ -6,6 +6,40 @@ This project is a general-purpose, programmable protocol emulator ASIC targeting
 
 ### Architecture (v1.1)
 
+```mermaid
+flowchart LR
+    HOST["RP2350 Host<br/>(ui[2:0], uo[1:0])"] <--> SPI["host_spi_loader<br/>24-bit SPI Mode 0"]
+    SPI --> IMEM["sram_imem (2 KB)<br/>1024x16 SRAM"]
+    SPI --> TX["sram_tx (2 KB)<br/>512x32 SRAM FIFO"]
+    RX["sram_rx (2 KB)<br/>512x32 SRAM FIFO"] --> SPI
+    IMEM --> E0["proto_engine (E0)"]
+    IMEM --> E1["aux_engine (E1)"]
+    TX --> E0
+    E0 --> RX
+    E0 <--> CRC["crc_engine (1..32b)"]
+    E0 <--> XBAR["Loopback (0x9A)<br/>+ Pin Mask Mux"]
+    E1 <--> XBAR
+    XBAR <--> PINS["uio[7:0]"]
+    XBAR --> TRACE["sram_trace (1 KB)<br/>512x16 @ 60 MHz"]
+    E0 --> DBG["Debug / Telemetry (0x9B)"]
+    E1 --> DBG
+```
+
+```text
+  Die: 1724.16 x 710.64 um (8x4 Tiny Tapeout IHP CMOS5L)
+  y = 710.64 +---[ 43 TT signal pins: x=29.8..191.0 ]----------------------+
+             |                                              +-----------+  |
+             |   Open pin escape corridor (369 um tall)     |  sram_rx  |  |
+             |         ~12,737 stdcells (20.4% util)        | 512x32 N  |  |
+             |         680,986 um wire (18.54% route)       +-----------+  |
+             +----------+                      +----------+  (319 um gap)  |
+             | sram_imem|                      |sram_trace| +-----------+  |
+             | 1024x16  |                      | 512x16   | |  sram_tx  |  |
+             | FS (2KB) |                      | FS (1KB) | | 512x32 FS |  |
+  y = 3.78   +----------+----------------------+----------+ +-----------+  |
+             x=3.36     240.16          947.52  1184.32  1295.96      1712.60
+```
+
 - **`host_spi_loader`**: Receives 24-bit SPI Mode 0 frames (`{cmd[7:0], data[15:0]}`) through 2-FF/3-FF synchronizers. Addresses the **1024 x 16-bit** shared instruction memory (`0x00..0x7F` + 3-bit bank via `0x96`), configures both engines, FIFOs, IRQs, line coder, CRC (incl. custom 32-bit seed), BLE whitening LFSR, 1..32-bit RX sync-word correlator, CAN bidir stuffing / glitch filter (`0x97`), trace buffer (`0x98..0x99`), internal loopback crossbar (`0x9A`), and single-step / telemetry (`0x9B`). Provides atomic RX FIFO pop plus exact 12-bit RX/TX FIFO count readback (`read_mode=101`/`110`).
 - **`sram_imem` (`RM_IHPSG13_1P_1024x16_c2_bm_bist`)**: Hard IHP SG13CMOS5L **1024 x 16-bit (2 KB) single-port SRAM macro** shared by both engines via a 1-cycle read arbiter + 1-word per-engine instruction cache (bottom-left `FS` at `[3.36, 3.78]`).
 - **`sram_trace` (`RM_IHPSG13_1P_512x16_c2_bm_bist`) + `trace_buffer`**: On-chip **512 x 16-bit (1 KB) 60 MHz logic analyzer** capturing `{e0_uio_in[7:0], uio_out[7:0]}` every `(trace_div + 1)` cycles with 7 trigger modes (immediate, pin rise/fall/both, `rx_sync_locked`, `line_err`, `irq_sw`) (bottom-edge `FS` at `[947.52, 3.78]`, clear of the top-edge TT I/O pins).
