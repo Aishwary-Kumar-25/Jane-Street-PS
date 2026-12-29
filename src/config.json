@@ -16,7 +16,7 @@
   "PL_TARGET_DENSITY_PCT": 60,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
-  "//": "The value is in nanoseconds, so 16.6ns ~= 60.2MHz (4-SRAM post-PNR slow corner closed at +1.11ns slack).",
+  "//": "The value is in nanoseconds, so 16.6ns ~= 60.2MHz (v1.2 4-SRAM post-PNR slow corner closed at +0.24ns slack).",
   "CLOCK_PERIOD": 16.6,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",

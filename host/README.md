@@ -31,6 +31,7 @@ asic.configure_engine(en=True, out_pin=1, in_pin=3, jmp_pin=3, clk_div=0)
 - `demo_eth_1518b_tx(asic)` — full 1,518-byte max IEEE 802.3 Ethernet MTU frame (`1,522B` in `sram_tx` + gapless 4B CRC-32 FCS)
 - `demo_ble_adv_tx(asic)` — BLE 1M digital advertising packet TX (ch 37, whitening `0x9C` = `0x44`, CRC-24)
 - `demo_can_2_0_tx(asic)` — CAN 2.0 standard frame TX (bidir 0/1 stuffing, CRC-15 `0x4599`, glitch filter, `arb_lost` check)
+- `demo_pattern_watchdog(asic)` — **v1.2** masked EtherType `0x08xx` frame filter (`0x9D..0xA1`) triggering `sram_trace` (`TRIG_EXT`) + 24-bit idle watchdog (`0xA2..0xA3`)
 
 ## Self-Test (PC)
 

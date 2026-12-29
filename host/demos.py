@@ -8,6 +8,7 @@ Demos included:
   2. demo_eth_1518b_tx(asic)     - Full 1,518-byte max IEEE 802.3 Ethernet MTU frame (1,522B in sram_tx + 4B FCS)
   3. demo_ble_adv_tx(asic)       - BLE 1M advertising packet TX (digital baseband @ 1.000 Mbps, ch 37)
   4. demo_can_2_0_tx(asic)       - CAN 2.0 standard frame TX (bidir 0/1 stuffing + CRC-15 + arb_lost check)
+  5. demo_pattern_watchdog(asic) - v1.2 EtherType wildcard filter (0x08xx) + trace trigger + idle watchdog
 
 On RP2350 (MicroPython):
     from proto_host import ProtoHost, make_rp2350_spi
@@ -24,6 +25,7 @@ from proto_host import (
     DBG_E0_PC,
     DBG_XY,
     MODE_NRZ,
+    TRIG_EXT,
     TRIG_PIN_RISE,
     ProtoHost,
 )
@@ -270,6 +272,55 @@ def demo_can_2_0_tx(asic, arb_id=0x123, payload=b"\xDE\xAD\xBE\xEF", clk_div=59)
     }
 
 
+def demo_pattern_watchdog(asic, value=0x0800, mask=0xFF00, length_bytes=2, timeout_us=100, clk_hz=60_000_000):
+    """Arm the v1.2 hardware frame filter (e.g., EtherType 0x08xx) + 24-bit idle watchdog.
+
+    - Matching RX bytes set sticky pat_hit, increment pat_match_cnt, raise HOST_IRQ,
+      and trigger the 60 MHz sram_trace logic analyzer via trig_mode=7 (TRIG_EXT).
+    - The 24-bit timer reloads on every rx_push | tx_byte_done and asserts timer_done
+      + HOST_IRQ if the bus stays idle for timeout_us microseconds.
+    """
+    reload_ticks = int((timeout_us * clk_hz) // 1_000_000)
+    if not (0 <= reload_ticks <= 0xFFFFFF):
+        raise ValueError("timeout_us exceeds 24-bit timer range (~279,620 us @ 60 MHz)")
+
+    # Clear prior match/timer state before arming external trace trigger (trig_mode=7)
+    asic.configure_pattern_match(value=value, mask=mask, length_bytes=length_bytes, enable=False, clear=True)
+    asic.configure_timer(reload_ticks=reload_ticks, enable=False, start=False, clear=True)
+    asic.trace_arm(trig_mode=TRIG_EXT, trig_pin=0, div=0)
+
+    # Enable masked pattern matcher (IRQ + trace trigger) & activity-reset watchdog
+    asic.configure_pattern_match(
+        value=value,
+        mask=mask,
+        length_bytes=length_bytes,
+        enable=True,
+        clear=False,
+        irq_en=True,
+        trig_en=True,
+    )
+    asic.configure_timer(
+        reload_ticks=reload_ticks,
+        enable=True,
+        start=True,
+        auto_reload=False,
+        rst_on_act=True,
+        irq_en=True,
+        trig_en=False,
+    )
+
+    flags = asic.read_flags()
+    ext = asic.read_pat_timer_ext()
+    return {
+        "pattern_value": value,
+        "pattern_mask": mask,
+        "length_bytes": length_bytes,
+        "timeout_ticks": reload_ticks,
+        "flags": flags,
+        "ext": ext,
+    }
+
+
 def _self_test():
     import os
 
@@ -311,10 +362,20 @@ def _self_test():
     assert 0 <= r4["crc15"] <= 0x7FFF and r4["tx_bytes"] > 0
     assert any(c == 0x97 and (d & 0x0803) == 0x0803 for c, d in frames)  # bidir + glitch + arb_check
 
+    # Demo 5: v1.2 pattern matcher + idle watchdog + TRIG_EXT
+    frames.clear()
+    mock_rx[:] = [0x02, 0x05, 0x00]
+    r5 = demo_pattern_watchdog(asic, value=0x0800, mask=0xFF00, length_bytes=2, timeout_us=100)
+    assert r5["timeout_ticks"] == 6000
+    assert (0x98, 0x001D) in frames  # arm=1, trig_mode=7 (TRIG_EXT)
+    assert (0xA1, 0x0033) in frames  # pat_en=1, len=2B, pat_irq_en=1, pat_trig_en=1
+    assert (0xA2, 6000) in frames and (0xA3, 0x2B00) in frames  # irq_en|rst_on_act|start|en
+    assert r5["ext"]["pat_match_cnt"] == 2 and r5["ext"]["timer_running"] is True
+
     print(
         "PASS: host/demos.py self-test "
-        "(self_test, eth_1518b FCS=0x%08X, ble_adv %d words, can_2_0 CRC-15=0x%04X)"
-        % (r2["expected_fcs"], r3["words_loaded"], r4["crc15"])
+        "(self_test, eth_1518b FCS=0x%08X, ble_adv %d words, can_2_0 CRC-15=0x%04X, pat_wdg=%d ticks)"
+        % (r2["expected_fcs"], r3["words_loaded"], r4["crc15"], r5["timeout_ticks"])
     )
 
 
