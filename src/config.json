@@ -16,7 +16,7 @@
   "PL_TARGET_DENSITY_PCT": 60,
 
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
-  "//": "The value is in nanoseconds, so 16.6ns ~= 60.2MHz (post-PNR slow corner closed at ~11.8ns).",
+  "//": "The value is in nanoseconds, so 16.6ns ~= 60.2MHz (4-SRAM post-PNR slow corner closed at +0.57ns slack).",
   "CLOCK_PERIOD": 16.6,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
@@ -44,7 +44,7 @@
   },
 
   "//": "Macro views straight from the PDK (sg13cmos5l_sram links to sg13g2_sram).",
-  "//": "Left: 1024x16 IMEM (FS) and 512x16 trace (N) with 174 um channel. Right: 512x32 TX (FS) and RX (N) with 319 um channel.",
+  "//": "Left: 1024x16 IMEM (FS) leaving 369 um open below top-edge TT I/O pins (x=29.76..191.04). Bottom-right-center: 512x16 trace (FS, site & PDN-pitch aligned). Right: 512x32 TX (FS) and RX (N) with 319 um channel.",
   "MACROS": {
     "RM_IHPSG13_1P_1024x16_c2_bm_bist": {
       "instances": {
@@ -60,7 +60,7 @@
     },
     "RM_IHPSG13_1P_512x16_c2_bm_bist": {
       "instances": {
-        "sram_trace": { "location": [3.36, 514.08], "orientation": "N" }
+        "sram_trace": { "location": [947.52, 3.78], "orientation": "FS" }
       },
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_512x16_c2_bm_bist.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_512x16_c2_bm_bist.lef"],
